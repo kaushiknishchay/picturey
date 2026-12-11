@@ -2,6 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import {
   composeFinalAlpha,
   computeMaskBoundingBox,
+  selectWholeObjectMaskIndex,
   upsampleSamLogitsToNative,
 } from '../maskProcessor';
 import {
@@ -50,6 +51,32 @@ describe('maskProcessor', () => {
     const delta = new Int16Array([-50, 100, 100, -300]);
     const res = composeFinalAlpha(ai, delta, 2, 2, 0, 0);
     expect(Array.from(res)).toEqual([0, 200, 255, 0]);
+  });
+
+  test('selectWholeObjectMaskIndex prefers largest plausible mask over small high-IoU sub-part', () => {
+    const maskW = 4;
+    const maskH = 4;
+    const plane = maskW * maskH;
+    const logits = new Float32Array(3 * plane).fill(-5);
+    // Mask 0: 2 pixels (sub-part, highest IoU 0.94)
+    logits[0] = 5;
+    logits[1] = 5;
+    // Mask 1: 4 pixels (medium, IoU 0.90)
+    for (let i = 0; i < 4; i++) logits[plane + i] = 5;
+    // Mask 2: 10 pixels (whole object, IoU 0.88)
+    for (let i = 0; i < 10; i++) logits[2 * plane + i] = 5;
+
+    const raw: RawSamMasks = {
+      logits,
+      maskWidth: maskW,
+      maskHeight: maskH,
+      reshapedWidth: 1024,
+      reshapedHeight: 1024,
+      inputSize: 1024,
+      iouScores: [0.94, 0.9, 0.88],
+    };
+
+    expect(selectWholeObjectMaskIndex(raw)).toBe(2);
   });
 
   test('computeMaskBoundingBox returns tight bounds', () => {

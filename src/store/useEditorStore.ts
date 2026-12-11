@@ -2,6 +2,7 @@ import { create } from 'zustand';
 import {
   composeFinalAlpha,
   computeMaskBoundingBox,
+  selectWholeObjectMaskIndex,
   upsampleSamLogitsToNative,
 } from '../engine/maskProcessor';
 import { renderStyledCutout } from '../engine/compositor';
@@ -291,10 +292,8 @@ export const useEditorStore = create<EditorState>((set, get) => {
 
         if (msg.isHover) {
           if (msg.requestId < latestHoverRequestId) return;
-          // Pick highest IoU score for hover preview
-          const bestIdx = msg.iouScores.indexOf(
-            Math.max(...msg.iouScores)
-          ) as 0 | 1 | 2;
+          // Prefer whole-object mask among plausible IoU candidates
+          const bestIdx = selectWholeObjectMaskIndex(raw);
           const hoverMask = upsampleSamLogitsToNative(
             raw,
             bestIdx,
@@ -304,10 +303,10 @@ export const useEditorStore = create<EditorState>((set, get) => {
           set({ hoverAlpha: hoverMask });
         } else {
           if (msg.requestId < latestClickRequestId) return;
-          // Pick best mask if first prompt, or keep current granularity
+          // Pick whole-object mask on first prompt, or keep user's chosen granularity
           let gran = state.granularity;
           if (state.promptPoints.length <= 1 && !state.rawMasks) {
-            gran = msg.iouScores.indexOf(Math.max(...msg.iouScores)) as 0 | 1 | 2;
+            gran = selectWholeObjectMaskIndex(raw);
           }
           const aiAlpha = upsampleSamLogitsToNative(
             raw,

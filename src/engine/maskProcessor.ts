@@ -1,6 +1,37 @@
 import type { RawSamMasks } from '../types/editor';
 
 /**
+ * Selects the best whole-object mask index (0, 1, or 2) from SAM's 3 candidate masks.
+ * SAM often scores a small uniform sub-part (e.g., a shirt) slightly higher in IoU
+ * than the whole object (e.g., the entire person). Among masks with plausible IoU,
+ * preferring the largest foreground area selects the complete object by default.
+ */
+export function selectWholeObjectMaskIndex(raw: RawSamMasks): 0 | 1 | 2 {
+  const { logits, maskWidth, maskHeight, iouScores } = raw;
+  const planeSize = maskWidth * maskHeight;
+  const maxIou = Math.max(...iouScores);
+  const iouThreshold = Math.max(0.4, maxIou - 0.22);
+
+  let bestIdx: 0 | 1 | 2 = iouScores.indexOf(maxIou) as 0 | 1 | 2;
+  let bestArea = -1;
+
+  for (let m = 0 as 0 | 1 | 2; m < 3; m = (m + 1) as 0 | 1 | 2) {
+    if (iouScores[m] < iouThreshold) continue;
+    const offset = m * planeSize;
+    let area = 0;
+    for (let i = 0; i < planeSize; i++) {
+      if (logits[offset + i] > 0) area++;
+    }
+    if (area > bestArea) {
+      bestArea = area;
+      bestIdx = m;
+    }
+  }
+
+  return bestIdx;
+}
+
+/**
  * Bilinearly upsamples raw SAM float logits (stripping letterbox padding)
  * directly to the exact native image dimensions (origWidth x origHeight).
  */
