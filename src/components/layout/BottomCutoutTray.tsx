@@ -47,11 +47,11 @@ export const BottomCutoutTray: React.FC = () => {
 
   if (cutouts.length === 0) {
     return (
-      <footer className="h-14 shrink-0 border-t border-slate-800 bg-slate-900/95 px-4 flex items-center justify-between text-xs text-slate-500 select-none">
-        <span>
-          Extracted Cutout Tray — Click{' '}
-          <strong className="text-emerald-400">Save Cutout to Tray</strong> in
-          the left rail to collect multiple items.
+      <footer className="h-10 sm:h-12 shrink-0 border-t border-slate-800 bg-slate-900/95 px-3 sm:px-4 flex items-center justify-between text-[11px] sm:text-xs text-slate-500 select-none truncate">
+        <span className="truncate">
+          Cutout Tray — Tap{' '}
+          <strong className="text-emerald-400">Save Cutout</strong> to collect
+          items.
         </span>
       </footer>
     );
@@ -86,8 +86,8 @@ export const BottomCutoutTray: React.FC = () => {
   };
 
   return (
-    <footer className="h-28 shrink-0 border-t border-slate-800 bg-slate-900/95 px-3 py-2 flex items-center gap-3 select-none z-10">
-      <div className="flex-1 flex items-center gap-2.5 overflow-x-auto py-1">
+    <footer className="h-22 sm:h-28 shrink-0 border-t border-slate-800 bg-slate-900/95 px-2.5 sm:px-3 py-1.5 sm:py-2 flex items-center gap-2 sm:gap-3 select-none z-10">
+      <div className="flex-1 flex items-center gap-2 sm:gap-2.5 overflow-x-auto py-1">
         {cutouts.map((item, idx) => (
           <div
             key={item.id}
@@ -98,10 +98,10 @@ export const BottomCutoutTray: React.FC = () => {
             }
             title={
               mode === 'compose'
-                ? `Click to add "${item.name}" to Scene`
-                : `Click to re-edit "${item.name}" (${item.bbox.width}×${item.bbox.height}px)`
+                ? `Tap to add "${item.name}" to Scene`
+                : `Tap to re-edit "${item.name}" (${item.bbox.width}×${item.bbox.height}px)`
             }
-            className="group relative h-20 w-24 shrink-0 rounded-lg border border-slate-700 hover:border-blue-500 checkerboard-bg overflow-hidden cursor-pointer transition-all"
+            className="group relative h-16 w-20 sm:h-20 sm:w-24 shrink-0 rounded-lg border border-slate-700 hover:border-blue-500 checkerboard-bg overflow-hidden cursor-pointer transition-all"
           >
             <img
               src={item.thumbnailUrl}
@@ -109,15 +109,15 @@ export const BottomCutoutTray: React.FC = () => {
               className="w-full h-full object-contain p-1"
             />
 
-            <div className="absolute bottom-0 inset-x-0 bg-slate-950/80 px-1.5 py-0.5 text-[10px] text-slate-300 flex items-center justify-between">
+            <div className="absolute bottom-0 inset-x-0 bg-slate-950/80 px-1.5 py-0.5 text-[9px] sm:text-[10px] text-slate-300 flex items-center justify-between">
               <span className="truncate">{item.name}</span>
-              <span className="text-slate-500 font-mono">
+              <span className="text-slate-500 font-mono hidden sm:inline">
                 {item.bbox.width}×{item.bbox.height}
               </span>
             </div>
 
-            {/* Hover action buttons */}
-            <div className="absolute top-1 right-1 flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
+            {/* Always visible on touch, hover-reveal on desktop */}
+            <div className="absolute top-1 right-1 flex items-center gap-1 opacity-100 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity">
               {mode === 'compose' && (
                 <span className="p-1 rounded bg-blue-600 text-white shadow">
                   <Plus className="w-3 h-3" />
@@ -149,12 +149,15 @@ export const BottomCutoutTray: React.FC = () => {
         <button
           onClick={() => void handleDownloadAllZip()}
           disabled={zipping}
-          className="flex items-center gap-1.5 px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-medium text-slate-100 cursor-pointer disabled:opacity-50"
+          className="flex items-center gap-1.5 px-2.5 sm:px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-medium text-slate-100 cursor-pointer disabled:opacity-50"
         >
           <Archive className="w-3.5 h-3.5 text-blue-400" />
-          <span>{zipping ? 'Packing .ZIP...' : 'Download All (.ZIP)'}</span>
+          <span className="hidden sm:inline">
+            {zipping ? 'Packing .ZIP...' : 'Download All (.ZIP)'}
+          </span>
+          <span className="sm:hidden">{zipping ? '...' : '.ZIP'}</span>
         </button>
-        <span className="text-[10px] text-slate-500">
+        <span className="text-[10px] text-slate-500 hidden sm:inline">
           {cutouts.length} item{cutouts.length === 1 ? '' : 's'} at native res
         </span>
       </div>

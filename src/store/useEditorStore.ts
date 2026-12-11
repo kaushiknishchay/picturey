@@ -96,6 +96,7 @@ interface EditorState {
   // Mode & Tools
   mode: EditorMode;
   activeTool: ActiveTool;
+  pointLabelMode: 1 | 0;
   brushSize: number;
   brushHardness: number;
   inspectorOpen: boolean;
@@ -134,6 +135,7 @@ interface EditorState {
   loadImageFile: (file: File) => Promise<void>;
   setMode: (mode: EditorMode) => void;
   setActiveTool: (tool: ActiveTool) => void;
+  setPointLabelMode: (label: 1 | 0) => void;
   setBrushSize: (size: number) => void;
   setBrushHardness: (hardness: number) => void;
   setInspectorOpen: (open: boolean) => void;
@@ -372,6 +374,7 @@ export const useEditorStore = create<EditorState>((set, get) => {
 
     mode: 'extract',
     activeTool: 'smart_click',
+    pointLabelMode: 1,
     brushSize: 28,
     brushHardness: 80,
     inspectorOpen: false,
@@ -455,6 +458,7 @@ export const useEditorStore = create<EditorState>((set, get) => {
 
     setMode: (mode) => set({ mode }),
     setActiveTool: (activeTool) => set({ activeTool }),
+    setPointLabelMode: (pointLabelMode) => set({ pointLabelMode }),
     setBrushSize: (brushSize) => set({ brushSize }),
     setBrushHardness: (brushHardness) => set({ brushHardness }),
     setInspectorOpen: (inspectorOpen) => set({ inspectorOpen }),

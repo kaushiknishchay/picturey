@@ -38,18 +38,25 @@ export const RightInspector: React.FC = () => {
   };
 
   return (
-    <aside className="w-76 shrink-0 border-l border-slate-800 bg-slate-900/95 flex flex-col h-full overflow-y-auto select-none z-10">
-      <div className="px-4 py-3 border-b border-slate-800 flex items-center justify-between">
-        <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-300">
-          Style & Edge Inspector
-        </h2>
-        <button
-          onClick={() => setInspectorOpen(false)}
-          className="p-1 rounded text-slate-400 hover:text-slate-100 hover:bg-slate-800 cursor-pointer"
-        >
-          <X className="w-4 h-4" />
-        </button>
-      </div>
+    <div
+      onClick={() => setInspectorOpen(false)}
+      className="fixed inset-0 z-40 bg-black/50 md:static md:inset-auto md:bg-transparent md:z-10 flex items-end md:items-stretch justify-end"
+    >
+      <aside
+        onClick={(e) => e.stopPropagation()}
+        className="w-full max-h-[75dvh] rounded-t-2xl md:rounded-none md:max-h-none md:w-76 shrink-0 border-t md:border-t-0 md:border-l border-slate-800 bg-slate-900/98 md:bg-slate-900/95 flex flex-col md:h-full overflow-y-auto select-none shadow-2xl md:shadow-none"
+      >
+        <div className="px-4 py-3 border-b border-slate-800 flex items-center justify-between sticky top-0 bg-slate-900/95 z-10">
+          <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-300">
+            Style & Edge Inspector
+          </h2>
+          <button
+            onClick={() => setInspectorOpen(false)}
+            className="p-1.5 rounded text-slate-400 hover:text-slate-100 hover:bg-slate-800 cursor-pointer"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
 
       <div className="p-4 space-y-6 text-xs">
         {/* 1. Edge Refinement */}
@@ -496,6 +503,7 @@ export const RightInspector: React.FC = () => {
           )}
         </section>
       </div>
-    </aside>
+      </aside>
+    </div>
   );
 };

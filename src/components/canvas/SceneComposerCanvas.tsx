@@ -56,6 +56,14 @@ export const SceneComposerCanvas: React.FC = () => {
 
   const [zoom, setZoom] = useState(0.5);
   const [pan, setPan] = useState({ x: 40, y: 40 });
+  const activePointersRef = useRef<Map<number, { x: number; y: number }>>(
+    new Map()
+  );
+  const pinchStateRef = useRef<{
+    dist: number;
+    midX: number;
+    midY: number;
+  } | null>(null);
 
   const interactionRef = useRef<
     | {
@@ -148,6 +156,20 @@ export const SceneComposerCanvas: React.FC = () => {
     : null;
 
   const handleCanvasPointerDown = (e: React.PointerEvent) => {
+    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+    activePointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+    if (activePointersRef.current.size === 2) {
+      interactionRef.current = null;
+      const pts = Array.from(activePointersRef.current.values());
+      pinchStateRef.current = {
+        dist: Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y),
+        midX: (pts[0].x + pts[1].x) / 2,
+        midY: (pts[0].y + pts[1].y) / 2,
+      };
+      return;
+    }
+
     if (e.button === 1) {
       interactionRef.current = {
         type: 'pan',
@@ -190,6 +212,34 @@ export const SceneComposerCanvas: React.FC = () => {
   };
 
   const handlePointerMove = (e: React.PointerEvent) => {
+    if (activePointersRef.current.has(e.pointerId)) {
+      activePointersRef.current.set(e.pointerId, {
+        x: e.clientX,
+        y: e.clientY,
+      });
+    }
+
+    if (activePointersRef.current.size === 2 && pinchStateRef.current) {
+      const rect = containerRef.current?.getBoundingClientRect();
+      if (!rect) return;
+      const pts = Array.from(activePointersRef.current.values());
+      const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+      const midX = (pts[0].x + pts[1].x) / 2;
+      const midY = (pts[0].y + pts[1].y) / 2;
+      const prev = pinchStateRef.current;
+      const scaleFactor = prev.dist > 0 ? dist / prev.dist : 1;
+      const nextZoom = Math.min(8, Math.max(0.05, zoom * scaleFactor));
+      const ix = (prev.midX - rect.left - pan.x) / zoom;
+      const iy = (prev.midY - rect.top - pan.y) / zoom;
+      setZoom(nextZoom);
+      setPan({
+        x: midX - rect.left - ix * nextZoom,
+        y: midY - rect.top - iy * nextZoom,
+      });
+      pinchStateRef.current = { dist, midX, midY };
+      return;
+    }
+
     const act = interactionRef.current;
     if (!act) return;
 
@@ -222,7 +272,11 @@ export const SceneComposerCanvas: React.FC = () => {
     }
   };
 
-  const handlePointerUp = () => {
+  const handlePointerUp = (e: React.PointerEvent) => {
+    activePointersRef.current.delete(e.pointerId);
+    if (activePointersRef.current.size < 2) {
+      pinchStateRef.current = null;
+    }
     interactionRef.current = null;
   };
 
@@ -237,12 +291,13 @@ export const SceneComposerCanvas: React.FC = () => {
       onPointerDown={handleCanvasPointerDown}
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerUp}
-      className="relative flex-1 h-full overflow-hidden checkerboard-bg select-none"
+      onPointerCancel={handlePointerUp}
+      className="relative flex-1 h-full overflow-hidden checkerboard-bg select-none touch-none"
     >
       {/* Top Floating Aspect & Layer Bar */}
       <div
         onPointerDown={(e) => e.stopPropagation()}
-        className="absolute top-3 left-1/2 -translate-x-1/2 z-20 flex items-center gap-2 bg-slate-900/95 border border-slate-700 rounded-xl px-3 py-1.5 shadow-xl text-xs"
+        className="absolute top-3 left-1/2 -translate-x-1/2 z-20 max-w-[94vw] overflow-x-auto flex items-center gap-1.5 sm:gap-2 bg-slate-900/95 border border-slate-700 rounded-xl px-2.5 sm:px-3 py-1.5 shadow-xl text-xs whitespace-nowrap"
       >
         <span className="text-slate-400">Artboard:</span>
         {(['original', '1:1', '4:5', '16:9'] as SceneAspectPreset[]).map(

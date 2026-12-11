@@ -18,6 +18,7 @@ export const SegmentationCanvas: React.FC = () => {
     imageHeight,
     embeddingReady,
     activeTool,
+    pointLabelMode,
     brushSize,
     brushHardness,
     promptPoints,
@@ -30,6 +31,7 @@ export const SegmentationCanvas: React.FC = () => {
     style,
     eyedropperTarget,
     loadImageFile,
+    setPointLabelMode,
     addPromptPoint,
     setPromptBox,
     requestHoverPreview,
@@ -60,6 +62,14 @@ export const SegmentationCanvas: React.FC = () => {
   const workingDeltaRef = useRef<Int16Array | null>(null);
   const lastBrushPtRef = useRef<{ x: number; y: number } | null>(null);
   const hoverTimerRef = useRef<number | null>(null);
+  const activePointersRef = useRef<Map<number, { x: number; y: number }>>(
+    new Map()
+  );
+  const pinchStateRef = useRef<{
+    dist: number;
+    midX: number;
+    midY: number;
+  } | null>(null);
 
   // Fit image to viewport on new image load
   const fitToViewport = useCallback(() => {
@@ -232,6 +242,23 @@ export const SegmentationCanvas: React.FC = () => {
   const handlePointerDown = (e: React.PointerEvent) => {
     if (!sourceBitmap) return;
     (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+    activePointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+    // Two-finger pinch-to-zoom / pan
+    if (activePointersRef.current.size === 2) {
+      isPanningRef.current = false;
+      isDrawingBoxRef.current = false;
+      isBrushingRef.current = false;
+      setDragBox(null);
+      const pts = Array.from(activePointersRef.current.values());
+      const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+      const midX = (pts[0].x + pts[1].x) / 2;
+      const midY = (pts[0].y + pts[1].y) / 2;
+      pinchStateRef.current = { dist, midX, midY };
+      return;
+    }
+
+    if (activePointersRef.current.size > 2) return;
 
     // Middle-click, Hand tool, or Spacebar => Pan
     if (e.button === 1 || activeTool === 'hand' || spacePressed) {
@@ -266,7 +293,8 @@ export const SegmentationCanvas: React.FC = () => {
 
     if (activeTool === 'smart_click') {
       if (!embeddingReady) return;
-      const isNegative = e.button === 2 || e.altKey;
+      const isNegative =
+        e.button === 2 || e.altKey || pointLabelMode === 0;
       addPromptPoint({
         x: pt.x,
         y: pt.y,
@@ -305,6 +333,44 @@ export const SegmentationCanvas: React.FC = () => {
 
   const handlePointerMove = (e: React.PointerEvent) => {
     if (!sourceBitmap) return;
+
+    if (activePointersRef.current.has(e.pointerId)) {
+      activePointersRef.current.set(e.pointerId, {
+        x: e.clientX,
+        y: e.clientY,
+      });
+    }
+
+    // Handle two-finger pinch-to-zoom & pan
+    if (activePointersRef.current.size === 2 && pinchStateRef.current) {
+      const rect = containerRef.current?.getBoundingClientRect();
+      if (!rect) return;
+      const pts = Array.from(activePointersRef.current.values());
+      const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+      const midX = (pts[0].x + pts[1].x) / 2;
+      const midY = (pts[0].y + pts[1].y) / 2;
+
+      const prev = pinchStateRef.current;
+      const scaleFactor = prev.dist > 0 ? dist / prev.dist : 1;
+      const nextZoom = Math.min(16, Math.max(0.05, zoom * scaleFactor));
+
+      const localPrevMidX = prev.midX - rect.left;
+      const localPrevMidY = prev.midY - rect.top;
+      const localMidX = midX - rect.left;
+      const localMidY = midY - rect.top;
+
+      const ix = (localPrevMidX - pan.x) / zoom;
+      const iy = (localPrevMidY - pan.y) / zoom;
+
+      setZoom(nextZoom);
+      setPan({
+        x: localMidX - ix * nextZoom,
+        y: localMidY - iy * nextZoom,
+      });
+      pinchStateRef.current = { dist, midX, midY };
+      return;
+    }
+
     const pt = screenToImage(e.clientX, e.clientY);
     setCursorPos(pt);
 
@@ -355,8 +421,9 @@ export const SegmentationCanvas: React.FC = () => {
       return;
     }
 
-    // Hover preview debounce (~30ms)
+    // Hover preview debounce (~30ms) - mouse only
     if (
+      e.pointerType === 'mouse' &&
       activeTool === 'smart_click' &&
       embeddingReady &&
       promptPoints.length === 0 &&
@@ -376,6 +443,10 @@ export const SegmentationCanvas: React.FC = () => {
   };
 
   const handlePointerUp = (e: React.PointerEvent) => {
+    activePointersRef.current.delete(e.pointerId);
+    if (activePointersRef.current.size < 2) {
+      pinchStateRef.current = null;
+    }
     if (isPanningRef.current) {
       isPanningRef.current = false;
     }
@@ -428,6 +499,7 @@ export const SegmentationCanvas: React.FC = () => {
       onPointerDown={handlePointerDown}
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerUp}
+      onPointerCancel={handlePointerUp}
       onPointerLeave={() => {
         setCursorPos(null);
         clearHoverPreview();
@@ -439,7 +511,7 @@ export const SegmentationCanvas: React.FC = () => {
       }}
       onDragLeave={() => setIsDraggingFile(false)}
       onDrop={handleDrop}
-      className={`relative flex-1 h-full overflow-hidden checkerboard-bg ${
+      className={`relative flex-1 h-full overflow-hidden checkerboard-bg touch-none ${
         sourceBitmap ? cursorClass : ''
       }`}
     >
@@ -553,8 +625,37 @@ export const SegmentationCanvas: React.FC = () => {
 
       {/* Eyedropper Banner */}
       {eyedropperTarget && (
-        <div className="absolute top-3 left-1/2 -translate-x-1/2 bg-blue-600 text-white text-xs font-medium px-3 py-1.5 rounded-full shadow-lg pointer-events-none">
-          Click anywhere on the image to sample color
+        <div className="absolute top-3 left-1/2 -translate-x-1/2 bg-blue-600 text-white text-xs font-medium px-3 py-1.5 rounded-full shadow-lg pointer-events-none whitespace-nowrap">
+          Tap anywhere on the image to sample color
+        </div>
+      )}
+
+      {/* Touch-friendly Include (+) / Exclude (-) Toggle for Smart Click */}
+      {sourceBitmap && activeTool === 'smart_click' && !eyedropperTarget && (
+        <div
+          onPointerDown={(e) => e.stopPropagation()}
+          className="absolute top-3 left-1/2 -translate-x-1/2 z-10 flex items-center bg-slate-900/90 border border-slate-700 rounded-full p-0.5 shadow-lg text-xs"
+        >
+          <button
+            onClick={() => setPointLabelMode(1)}
+            className={`px-3 py-1 rounded-full font-medium transition-colors cursor-pointer ${
+              pointLabelMode === 1
+                ? 'bg-emerald-600 text-white'
+                : 'text-slate-300 hover:text-white'
+            }`}
+          >
+            + Include
+          </button>
+          <button
+            onClick={() => setPointLabelMode(0)}
+            className={`px-3 py-1 rounded-full font-medium transition-colors cursor-pointer ${
+              pointLabelMode === 0
+                ? 'bg-red-600 text-white'
+                : 'text-slate-300 hover:text-white'
+            }`}
+          >
+            − Exclude
+          </button>
         </div>
       )}
 

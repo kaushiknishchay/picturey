@@ -79,13 +79,13 @@ export const LeftToolRail: React.FC = () => {
     activeTool === 'brush_restore' || activeTool === 'brush_erase';
 
   return (
-    <aside className="w-14 shrink-0 border-r border-slate-800 bg-slate-900/95 flex flex-col items-center py-3 gap-2 select-none z-10 relative">
+    <aside className="w-full h-13 md:w-14 md:h-auto shrink-0 border-t md:border-t-0 md:border-r border-slate-800 bg-slate-900/95 flex flex-row md:flex-col items-center px-2 md:px-0 md:py-3 gap-1.5 md:gap-2 overflow-x-auto md:overflow-visible select-none z-10 relative">
       {tools.map((t) => (
         <button
           key={t.id}
           onClick={() => setActiveTool(t.id)}
           title={`${t.label} — ${t.hint}`}
-          className={`w-10 h-10 rounded-lg flex items-center justify-center transition-colors cursor-pointer ${
+          className={`w-10 h-10 shrink-0 rounded-lg flex items-center justify-center transition-colors cursor-pointer ${
             activeTool === t.id
               ? 'bg-blue-600 text-white shadow-sm'
               : 'text-slate-400 hover:text-slate-100 hover:bg-slate-800'
@@ -97,7 +97,7 @@ export const LeftToolRail: React.FC = () => {
 
       {/* Brush Settings Flyout when Brush is active */}
       {isBrush && (
-        <div className="absolute left-15 top-28 w-52 bg-slate-900 border border-slate-700 rounded-xl shadow-xl p-3 space-y-3 z-30">
+        <div className="fixed bottom-36 left-3 right-3 sm:right-auto sm:w-56 md:absolute md:left-15 md:top-28 md:bottom-auto md:w-52 bg-slate-900/95 backdrop-blur-sm border border-slate-700 rounded-xl shadow-xl p-3 space-y-3 z-30">
           <div className="flex items-center justify-between text-xs">
             <span className="font-medium text-slate-200">
               {activeTool === 'brush_restore' ? 'Restore Brush' : 'Erase Brush'}
@@ -134,14 +134,14 @@ export const LeftToolRail: React.FC = () => {
         </div>
       )}
 
-      <div className="w-7 h-px bg-slate-800 my-1" />
+      <div className="w-px h-7 md:w-7 md:h-px bg-slate-800 mx-0.5 md:my-1 shrink-0" />
 
       {/* Granularity Cycle (1 / 2 / 3) */}
       <button
         onClick={cycleGranularity}
         disabled={!rawMasks}
         title="Cycle Mask Granularity (1: Sub-part / 2: Whole / 3: Group)"
-        className="w-10 h-10 rounded-lg flex flex-col items-center justify-center text-slate-300 hover:bg-slate-800 disabled:opacity-35 disabled:pointer-events-none transition-colors cursor-pointer"
+        className="w-10 h-10 shrink-0 rounded-lg flex flex-col items-center justify-center text-slate-300 hover:bg-slate-800 disabled:opacity-35 disabled:pointer-events-none transition-colors cursor-pointer"
       >
         <Layers2 className="w-3.5 h-3.5 text-blue-400" />
         <span className="text-[10px] font-mono leading-none mt-0.5">
@@ -154,7 +154,7 @@ export const LeftToolRail: React.FC = () => {
         onClick={resetManualEdits}
         disabled={!manualDelta}
         title="Reset Manual Brush Edits"
-        className="w-10 h-10 rounded-lg flex items-center justify-center text-slate-400 hover:text-amber-300 hover:bg-slate-800 disabled:opacity-35 disabled:pointer-events-none transition-colors cursor-pointer"
+        className="w-10 h-10 shrink-0 rounded-lg flex items-center justify-center text-slate-400 hover:text-amber-300 hover:bg-slate-800 disabled:opacity-35 disabled:pointer-events-none transition-colors cursor-pointer"
       >
         <RotateCcw className="w-4 h-4" />
       </button>
@@ -164,7 +164,7 @@ export const LeftToolRail: React.FC = () => {
         onClick={clearSelection}
         disabled={!finalAlpha}
         title="Clear Current Selection"
-        className="w-10 h-10 rounded-lg flex items-center justify-center text-slate-400 hover:text-red-400 hover:bg-slate-800 disabled:opacity-35 disabled:pointer-events-none transition-colors cursor-pointer"
+        className="w-10 h-10 shrink-0 rounded-lg flex items-center justify-center text-slate-400 hover:text-red-400 hover:bg-slate-800 disabled:opacity-35 disabled:pointer-events-none transition-colors cursor-pointer"
       >
         <Trash2 className="w-4 h-4" />
       </button>
@@ -176,7 +176,7 @@ export const LeftToolRail: React.FC = () => {
         onClick={() => void saveCurrentCutoutToTray()}
         disabled={!sourceBitmap || !finalAlpha}
         title="Save Cutout to Tray (for multi-object extraction & scene composition)"
-        className="w-10 h-10 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-35 disabled:pointer-events-none text-white flex items-center justify-center shadow-md transition-colors cursor-pointer"
+        className="w-10 h-10 shrink-0 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-35 disabled:pointer-events-none text-white flex items-center justify-center shadow-md transition-colors cursor-pointer"
       >
         <BookmarkPlus className="w-4 h-4" />
       </button>
