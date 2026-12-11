@@ -1,0 +1,607 @@
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { Eye, ImagePlus, ZoomIn, ZoomOut, Maximize2 } from 'lucide-react';
+import { renderStyledCutout } from '../../engine/compositor';
+import { paintBrushDab } from '../../engine/maskProcessor';
+import { useEditorStore } from '../../store/useEditorStore';
+import type { PromptBox } from '../../types/editor';
+
+export const SegmentationCanvas: React.FC = () => {
+  const containerRef = useRef<HTMLDivElement>(null);
+  const displayCanvasRef = useRef<HTMLCanvasElement>(null);
+  const styledCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const hoverOverlayCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+
+  const {
+    sourceBitmap,
+    imageWidth,
+    imageHeight,
+    embeddingReady,
+    activeTool,
+    brushSize,
+    brushHardness,
+    promptPoints,
+    promptBox,
+    hoverAlpha,
+    aiAlpha,
+    manualDelta,
+    finalAlpha,
+    maskVersion,
+    style,
+    eyedropperTarget,
+    loadImageFile,
+    addPromptPoint,
+    setPromptBox,
+    requestHoverPreview,
+    clearHoverPreview,
+    pushHistorySnapshot,
+    commitManualDelta,
+    setEyedropperTarget,
+    updateOutline,
+    updateBackground,
+    updateShadow,
+  } = useEditorStore();
+
+  const [zoom, setZoom] = useState(1);
+  const [pan, setPan] = useState({ x: 0, y: 0 });
+  const [spacePressed, setSpacePressed] = useState(false);
+  const [isDraggingFile, setIsDraggingFile] = useState(false);
+  const [showOriginal, setShowOriginal] = useState(false);
+  const [cursorPos, setCursorPos] = useState<{ x: number; y: number } | null>(
+    null
+  );
+  const [dragBox, setDragBox] = useState<PromptBox | null>(null);
+
+  const isPanningRef = useRef(false);
+  const panStartRef = useRef({ x: 0, y: 0, panX: 0, panY: 0 });
+  const isDrawingBoxRef = useRef(false);
+  const boxStartRef = useRef({ x: 0, y: 0 });
+  const isBrushingRef = useRef(false);
+  const workingDeltaRef = useRef<Int16Array | null>(null);
+  const lastBrushPtRef = useRef<{ x: number; y: number } | null>(null);
+  const hoverTimerRef = useRef<number | null>(null);
+
+  // Fit image to viewport on new image load
+  const fitToViewport = useCallback(() => {
+    const container = containerRef.current;
+    if (!container || imageWidth === 0 || imageHeight === 0) return;
+    const rect = container.getBoundingClientRect();
+    const pad = 48;
+    const scale = Math.min(
+      (rect.width - pad) / imageWidth,
+      (rect.height - pad) / imageHeight,
+      1
+    );
+    const safeScale = Math.max(0.05, scale);
+    setZoom(safeScale);
+    setPan({
+      x: (rect.width - imageWidth * safeScale) / 2,
+      y: (rect.height - imageHeight * safeScale) / 2,
+    });
+  }, [imageWidth, imageHeight]);
+
+  useEffect(() => {
+    fitToViewport();
+  }, [fitToViewport]);
+
+  // Spacebar pan listener
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (
+        e.code === 'Space' &&
+        document.activeElement?.tagName !== 'INPUT' &&
+        document.activeElement?.tagName !== 'TEXTAREA'
+      ) {
+        e.preventDefault();
+        setSpacePressed(true);
+      }
+    };
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (e.code === 'Space') {
+        setSpacePressed(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+    };
+  }, []);
+
+  // Re-render styled cutout offscreen canvas when mask or style changes
+  useEffect(() => {
+    if (!sourceBitmap || !finalAlpha || imageWidth === 0 || imageHeight === 0) {
+      styledCanvasRef.current = null;
+      return;
+    }
+    styledCanvasRef.current = renderStyledCutout(
+      sourceBitmap,
+      finalAlpha,
+      imageWidth,
+      imageHeight,
+      style
+    );
+  }, [sourceBitmap, finalAlpha, maskVersion, style, imageWidth, imageHeight]);
+
+  // Re-render hover overlay offscreen canvas when hoverAlpha updates
+  useEffect(() => {
+    if (!hoverAlpha || imageWidth === 0 || imageHeight === 0) {
+      hoverOverlayCanvasRef.current = null;
+      return;
+    }
+    const c = document.createElement('canvas');
+    c.width = imageWidth;
+    c.height = imageHeight;
+    const ctx = c.getContext('2d');
+    if (!ctx) return;
+    const imgData = ctx.createImageData(imageWidth, imageHeight);
+    const data = imgData.data;
+    const len = imageWidth * imageHeight;
+    for (let i = 0; i < len; i++) {
+      const a = hoverAlpha[i];
+      if (a > 20) {
+        const p = i * 4;
+        data[p] = 59;
+        data[p + 1] = 130;
+        data[p + 2] = 246;
+        data[p + 3] = Math.round((a / 255) * 90); // ~0.35 opacity
+      }
+    }
+    ctx.putImageData(imgData, 0, 0);
+    hoverOverlayCanvasRef.current = c;
+  }, [hoverAlpha, imageWidth, imageHeight]);
+
+  // Paint the display canvas
+  useEffect(() => {
+    const canvas = displayCanvasRef.current;
+    if (!canvas || !sourceBitmap) return;
+    canvas.width = imageWidth;
+    canvas.height = imageHeight;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    ctx.clearRect(0, 0, imageWidth, imageHeight);
+
+    if (!showOriginal && styledCanvasRef.current) {
+      ctx.drawImage(styledCanvasRef.current, 0, 0);
+    } else {
+      ctx.drawImage(sourceBitmap, 0, 0);
+      if (!showOriginal && hoverOverlayCanvasRef.current) {
+        ctx.drawImage(hoverOverlayCanvasRef.current, 0, 0);
+      }
+    }
+  }, [
+    sourceBitmap,
+    imageWidth,
+    imageHeight,
+    showOriginal,
+    finalAlpha,
+    hoverAlpha,
+    style,
+    maskVersion,
+  ]);
+
+  const screenToImage = (clientX: number, clientY: number) => {
+    const rect = containerRef.current?.getBoundingClientRect();
+    if (!rect) return { x: 0, y: 0 };
+    return {
+      x: (clientX - rect.left - pan.x) / zoom,
+      y: (clientY - rect.top - pan.y) / zoom,
+    };
+  };
+
+  const sampleColorAt = (ix: number, iy: number): string | null => {
+    if (!sourceBitmap) return null;
+    const x = Math.min(imageWidth - 1, Math.max(0, Math.floor(ix)));
+    const y = Math.min(imageHeight - 1, Math.max(0, Math.floor(iy)));
+    const c = document.createElement('canvas');
+    c.width = 1;
+    c.height = 1;
+    const ctx = c.getContext('2d');
+    if (!ctx) return null;
+    ctx.drawImage(sourceBitmap, x, y, 1, 1, 0, 0, 1, 1);
+    const [r, g, b] = ctx.getImageData(0, 0, 1, 1).data;
+    return (
+      '#' +
+      [r, g, b].map((v) => v.toString(16).padStart(2, '0')).join('')
+    );
+  };
+
+  const handleWheel = (e: React.WheelEvent) => {
+    if (!sourceBitmap) return;
+    e.preventDefault();
+    const rect = containerRef.current?.getBoundingClientRect();
+    if (!rect) return;
+
+    const factor = e.deltaY < 0 ? 1.12 : 1 / 1.12;
+    const nextZoom = Math.min(16, Math.max(0.05, zoom * factor));
+    const mx = e.clientX - rect.left;
+    const my = e.clientY - rect.top;
+
+    const ix = (mx - pan.x) / zoom;
+    const iy = (my - pan.y) / zoom;
+
+    setZoom(nextZoom);
+    setPan({
+      x: mx - ix * nextZoom,
+      y: my - iy * nextZoom,
+    });
+  };
+
+  const handlePointerDown = (e: React.PointerEvent) => {
+    if (!sourceBitmap) return;
+    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+
+    // Middle-click, Hand tool, or Spacebar => Pan
+    if (e.button === 1 || activeTool === 'hand' || spacePressed) {
+      isPanningRef.current = true;
+      panStartRef.current = {
+        x: e.clientX,
+        y: e.clientY,
+        panX: pan.x,
+        panY: pan.y,
+      };
+      return;
+    }
+
+    const pt = screenToImage(e.clientX, e.clientY);
+    const inside =
+      pt.x >= 0 && pt.x <= imageWidth && pt.y >= 0 && pt.y <= imageHeight;
+
+    // Eyedropper mode
+    if (eyedropperTarget && inside) {
+      const hex = sampleColorAt(pt.x, pt.y);
+      if (hex) {
+        if (eyedropperTarget === 'outline') updateOutline({ color: hex });
+        if (eyedropperTarget === 'solid_bg')
+          updateBackground({ solidColor: hex });
+        if (eyedropperTarget === 'shadow') updateShadow({ color: hex });
+      }
+      setEyedropperTarget(null);
+      return;
+    }
+
+    if (!inside) return;
+
+    if (activeTool === 'smart_click') {
+      if (!embeddingReady) return;
+      const isNegative = e.button === 2 || e.altKey;
+      addPromptPoint({
+        x: pt.x,
+        y: pt.y,
+        label: isNegative ? 0 : 1,
+      });
+    } else if (activeTool === 'box_select') {
+      if (!embeddingReady) return;
+      isDrawingBoxRef.current = true;
+      boxStartRef.current = pt;
+      setDragBox({ x1: pt.x, y1: pt.y, x2: pt.x, y2: pt.y });
+    } else if (
+      activeTool === 'brush_restore' ||
+      activeTool === 'brush_erase'
+    ) {
+      pushHistorySnapshot();
+      isBrushingRef.current = true;
+      const delta = manualDelta
+        ? new Int16Array(manualDelta)
+        : new Int16Array(imageWidth * imageHeight);
+      paintBrushDab(
+        delta,
+        aiAlpha,
+        imageWidth,
+        imageHeight,
+        pt.x,
+        pt.y,
+        brushSize,
+        brushHardness,
+        activeTool === 'brush_restore' ? 'restore' : 'erase'
+      );
+      workingDeltaRef.current = delta;
+      lastBrushPtRef.current = pt;
+      commitManualDelta(delta);
+    }
+  };
+
+  const handlePointerMove = (e: React.PointerEvent) => {
+    if (!sourceBitmap) return;
+    const pt = screenToImage(e.clientX, e.clientY);
+    setCursorPos(pt);
+
+    if (isPanningRef.current) {
+      setPan({
+        x: panStartRef.current.panX + (e.clientX - panStartRef.current.x),
+        y: panStartRef.current.panY + (e.clientY - panStartRef.current.y),
+      });
+      return;
+    }
+
+    if (isDrawingBoxRef.current) {
+      setDragBox({
+        x1: boxStartRef.current.x,
+        y1: boxStartRef.current.y,
+        x2: pt.x,
+        y2: pt.y,
+      });
+      return;
+    }
+
+    if (isBrushingRef.current && workingDeltaRef.current) {
+      const delta = workingDeltaRef.current;
+      const prev = lastBrushPtRef.current ?? pt;
+      const dist = Math.hypot(pt.x - prev.x, pt.y - prev.y);
+      const step = Math.max(1, brushSize * 0.2);
+      const steps = Math.max(1, Math.ceil(dist / step));
+      const mode = activeTool === 'brush_restore' ? 'restore' : 'erase';
+
+      for (let i = 1; i <= steps; i++) {
+        const t = i / steps;
+        const ix = prev.x + (pt.x - prev.x) * t;
+        const iy = prev.y + (pt.y - prev.y) * t;
+        paintBrushDab(
+          delta,
+          aiAlpha,
+          imageWidth,
+          imageHeight,
+          ix,
+          iy,
+          brushSize,
+          brushHardness,
+          mode
+        );
+      }
+      lastBrushPtRef.current = pt;
+      commitManualDelta(new Int16Array(delta));
+      return;
+    }
+
+    // Hover preview debounce (~30ms)
+    if (
+      activeTool === 'smart_click' &&
+      embeddingReady &&
+      promptPoints.length === 0 &&
+      !promptBox &&
+      pt.x >= 0 &&
+      pt.x <= imageWidth &&
+      pt.y >= 0 &&
+      pt.y <= imageHeight
+    ) {
+      if (hoverTimerRef.current) window.clearTimeout(hoverTimerRef.current);
+      hoverTimerRef.current = window.setTimeout(() => {
+        requestHoverPreview(pt.x, pt.y);
+      }, 30);
+    } else {
+      clearHoverPreview();
+    }
+  };
+
+  const handlePointerUp = (e: React.PointerEvent) => {
+    if (isPanningRef.current) {
+      isPanningRef.current = false;
+    }
+    if (isDrawingBoxRef.current) {
+      isDrawingBoxRef.current = false;
+      const pt = screenToImage(e.clientX, e.clientY);
+      const box = {
+        x1: Math.max(0, Math.min(imageWidth, boxStartRef.current.x)),
+        y1: Math.max(0, Math.min(imageHeight, boxStartRef.current.y)),
+        x2: Math.max(0, Math.min(imageWidth, pt.x)),
+        y2: Math.max(0, Math.min(imageHeight, pt.y)),
+      };
+      setDragBox(null);
+      if (
+        Math.abs(box.x2 - box.x1) > 4 &&
+        Math.abs(box.y2 - box.y1) > 4
+      ) {
+        setPromptBox(box);
+      }
+    }
+    if (isBrushingRef.current) {
+      isBrushingRef.current = false;
+      workingDeltaRef.current = null;
+      lastBrushPtRef.current = null;
+    }
+  };
+
+  const handleDrop = (e: React.DragEvent) => {
+    e.preventDefault();
+    setIsDraggingFile(false);
+    const file = e.dataTransfer.files?.[0];
+    if (file && file.type.startsWith('image/')) {
+      void loadImageFile(file);
+    }
+  };
+
+  const activeBox = dragBox ?? promptBox;
+  const isBrush =
+    activeTool === 'brush_restore' || activeTool === 'brush_erase';
+
+  let cursorClass = 'cursor-crosshair';
+  if (eyedropperTarget) cursorClass = 'cursor-crosshair';
+  else if (activeTool === 'hand' || spacePressed) cursorClass = 'cursor-grab';
+  else if (isBrush) cursorClass = 'cursor-none';
+
+  return (
+    <div
+      ref={containerRef}
+      onWheel={handleWheel}
+      onPointerDown={handlePointerDown}
+      onPointerMove={handlePointerMove}
+      onPointerUp={handlePointerUp}
+      onPointerLeave={() => {
+        setCursorPos(null);
+        clearHoverPreview();
+      }}
+      onContextMenu={(e) => e.preventDefault()}
+      onDragOver={(e) => {
+        e.preventDefault();
+        setIsDraggingFile(true);
+      }}
+      onDragLeave={() => setIsDraggingFile(false)}
+      onDrop={handleDrop}
+      className={`relative flex-1 h-full overflow-hidden checkerboard-bg ${
+        sourceBitmap ? cursorClass : ''
+      }`}
+    >
+      {/* Empty Landing Dropzone */}
+      {!sourceBitmap && (
+        <div className="absolute inset-0 flex items-center justify-center p-6">
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept="image/*"
+            className="hidden"
+            onChange={(e) => {
+              const f = e.target.files?.[0];
+              if (f) void loadImageFile(f);
+            }}
+          />
+          <div
+            onClick={() => fileInputRef.current?.click()}
+            className={`max-w-md w-full rounded-2xl border-2 border-dashed p-10 text-center transition-all cursor-pointer ${
+              isDraggingFile
+                ? 'border-blue-400 bg-blue-500/10 scale-[1.01]'
+                : 'border-slate-700 bg-slate-900/80 hover:border-slate-500'
+            }`}
+          >
+            <div className="w-14 h-14 mx-auto mb-4 rounded-2xl bg-blue-600/20 border border-blue-500/30 flex items-center justify-center text-blue-400">
+              <ImagePlus className="w-7 h-7" />
+            </div>
+            <h1 className="text-lg font-semibold text-slate-100 mb-1.5">
+              Drop an image to start cutting
+            </h1>
+            <p className="text-xs text-slate-400 leading-relaxed mb-4">
+              100% client-side AI segmentation. Your images never leave your
+              device. No size caps, no downscaling, no watermarks.
+            </p>
+            <span className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 text-xs font-semibold text-white transition-colors">
+              Select Local Image
+            </span>
+          </div>
+        </div>
+      )}
+
+      {/* Transformed Image & Overlays */}
+      {sourceBitmap && (
+        <div
+          style={{
+            transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
+            transformOrigin: '0 0',
+            width: imageWidth,
+            height: imageHeight,
+          }}
+          className="absolute top-0 left-0 pointer-events-none"
+        >
+          <canvas
+            ref={displayCanvasRef}
+            className="block shadow-2xl"
+            style={{ width: imageWidth, height: imageHeight }}
+          />
+
+          {/* Box Prompt Overlay */}
+          {activeBox && (
+            <div
+              style={{
+                left: Math.min(activeBox.x1, activeBox.x2),
+                top: Math.min(activeBox.y1, activeBox.y2),
+                width: Math.abs(activeBox.x2 - activeBox.x1),
+                height: Math.abs(activeBox.y2 - activeBox.y1),
+                borderWidth: Math.max(1.5, 2 / zoom),
+              }}
+              className="absolute border-blue-400 border-dashed bg-blue-500/10"
+            />
+          )}
+
+          {/* Prompt Points Overlay */}
+          {promptPoints.map((pt, i) => (
+            <div
+              key={i}
+              style={{
+                left: pt.x,
+                top: pt.y,
+                width: 12 / zoom,
+                height: 12 / zoom,
+                borderWidth: 2 / zoom,
+                transform: 'translate(-50%, -50%)',
+              }}
+              className={`absolute rounded-full border-white shadow ${
+                pt.label === 1 ? 'bg-emerald-500' : 'bg-red-500'
+              }`}
+            />
+          ))}
+
+          {/* Brush Cursor */}
+          {isBrush && cursorPos && !spacePressed && (
+            <div
+              style={{
+                left: cursorPos.x,
+                top: cursorPos.y,
+                width: brushSize,
+                height: brushSize,
+                borderWidth: Math.max(1, 1.5 / zoom),
+                transform: 'translate(-50%, -50%)',
+              }}
+              className={`absolute rounded-full ${
+                activeTool === 'brush_restore'
+                  ? 'border-emerald-400 bg-emerald-400/10'
+                  : 'border-red-400 bg-red-400/10'
+              }`}
+            />
+          )}
+        </div>
+      )}
+
+      {/* Eyedropper Banner */}
+      {eyedropperTarget && (
+        <div className="absolute top-3 left-1/2 -translate-x-1/2 bg-blue-600 text-white text-xs font-medium px-3 py-1.5 rounded-full shadow-lg pointer-events-none">
+          Click anywhere on the image to sample color
+        </div>
+      )}
+
+      {/* Floating Bottom-Right Viewport Controls */}
+      {sourceBitmap && (
+        <div className="absolute bottom-3 right-3 flex items-center gap-1 bg-slate-900/90 border border-slate-700 rounded-lg px-2 py-1 text-xs text-slate-300 shadow-lg">
+          {finalAlpha && (
+            <>
+              <button
+                onPointerDown={() => setShowOriginal(true)}
+                onPointerUp={() => setShowOriginal(false)}
+                onPointerLeave={() => setShowOriginal(false)}
+                className="flex items-center gap-1 px-2 py-1 rounded hover:bg-slate-800 text-slate-200 cursor-pointer"
+                title="Hold to view original image"
+              >
+                <Eye className="w-3.5 h-3.5" />
+                <span>Original</span>
+              </button>
+              <div className="w-px h-4 bg-slate-700 mx-0.5" />
+            </>
+          )}
+          <button
+            onClick={() => setZoom((z) => Math.max(0.05, z / 1.25))}
+            className="p-1 rounded hover:bg-slate-800 cursor-pointer"
+            title="Zoom Out"
+          >
+            <ZoomOut className="w-3.5 h-3.5" />
+          </button>
+          <span className="font-mono text-[11px] w-11 text-center">
+            {Math.round(zoom * 100)}%
+          </span>
+          <button
+            onClick={() => setZoom((z) => Math.min(16, z * 1.25))}
+            className="p-1 rounded hover:bg-slate-800 cursor-pointer"
+            title="Zoom In"
+          >
+            <ZoomIn className="w-3.5 h-3.5" />
+          </button>
+          <button
+            onClick={fitToViewport}
+            className="p-1 rounded hover:bg-slate-800 cursor-pointer"
+            title="Fit to Screen"
+          >
+            <Maximize2 className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+    </div>
+  );
+};

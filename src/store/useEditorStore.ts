@@ -1,0 +1,959 @@
+import { create } from 'zustand';
+import {
+  composeFinalAlpha,
+  computeMaskBoundingBox,
+  upsampleSamLogitsToNative,
+} from '../engine/maskProcessor';
+import { renderStyledCutout } from '../engine/compositor';
+import { HistoryManager, type HistorySnapshot } from '../engine/historyManager';
+import type {
+  ActiveTool,
+  BackgroundSettings,
+  CutoutItem,
+  DeviceCapabilities,
+  DropShadowSettings,
+  EdgeRefineSettings,
+  EditorMode,
+  ModelConfig,
+  ModelProgress,
+  ModelTier,
+  OutlineSettings,
+  PromptBox,
+  PromptPoint,
+  RawSamMasks,
+  SceneAspectPreset,
+  SceneLayer,
+  StyleSettings,
+  WorkerInboundMessage,
+  WorkerOutboundMessage,
+  WorkerStatus,
+} from '../types/editor';
+import {
+  detectDeviceCapabilities,
+  getSavedModelTier,
+  resolveModelConfig,
+  saveModelTier,
+} from '../utils/deviceCapabilities';
+
+const history = new HistoryManager();
+
+export const DEFAULT_STYLE: StyleSettings = {
+  edgeRefine: {
+    expandContract: 0,
+    feather: 0,
+  },
+  outline: {
+    enabled: false,
+    width: 12,
+    color: '#ffffff',
+    position: 'outside',
+  },
+  background: {
+    type: 'transparent',
+    solidColor: '#0f172a',
+    gradient: {
+      type: 'linear',
+      color1: '#3b82f6',
+      color2: '#8b5cf6',
+      angle: 135,
+    },
+    customImageUrl: null,
+    customImageBitmap: null,
+    blurRadius: 16,
+  },
+  shadow: {
+    enabled: false,
+    offsetX: 0,
+    offsetY: 12,
+    blur: 24,
+    color: '#000000',
+    opacity: 0.45,
+  },
+};
+
+let workerInstance: Worker | null = null;
+let decodeRequestCounter = 0;
+let latestHoverRequestId = 0;
+let latestClickRequestId = 0;
+
+interface EditorState {
+  // Capabilities & Worker
+  capabilities: DeviceCapabilities | null;
+  requestedTier: ModelTier;
+  activeModelConfig: ModelConfig | null;
+  workerStatus: WorkerStatus;
+  modelProgress: ModelProgress | null;
+  workerError: string | null;
+
+  // Source Image
+  imageId: string | null;
+  fileName: string;
+  sourceBitmap: ImageBitmap | null;
+  imageWidth: number;
+  imageHeight: number;
+  embeddingReady: boolean;
+
+  // Mode & Tools
+  mode: EditorMode;
+  activeTool: ActiveTool;
+  brushSize: number;
+  brushHardness: number;
+  inspectorOpen: boolean;
+  exportModalOpen: boolean;
+  eyedropperTarget: 'outline' | 'solid_bg' | 'shadow' | null;
+
+  // Segmentation State
+  promptPoints: PromptPoint[];
+  promptBox: PromptBox | null;
+  granularity: 0 | 1 | 2;
+  rawMasks: RawSamMasks | null;
+  hoverAlpha: Uint8ClampedArray | null;
+  aiAlpha: Uint8ClampedArray | null;
+  manualDelta: Int16Array | null;
+  finalAlpha: Uint8ClampedArray | null;
+  maskVersion: number;
+
+  // History flags
+  canUndo: boolean;
+  canRedo: boolean;
+
+  // Styling
+  style: StyleSettings;
+
+  // Cutout Tray
+  cutouts: CutoutItem[];
+
+  // Scene Composer
+  sceneAspect: SceneAspectPreset;
+  sceneLayers: SceneLayer[];
+  selectedLayerId: string | null;
+
+  // Actions
+  initApp: () => Promise<void>;
+  setModelTier: (tier: ModelTier) => void;
+  loadImageFile: (file: File) => Promise<void>;
+  setMode: (mode: EditorMode) => void;
+  setActiveTool: (tool: ActiveTool) => void;
+  setBrushSize: (size: number) => void;
+  setBrushHardness: (hardness: number) => void;
+  setInspectorOpen: (open: boolean) => void;
+  setExportModalOpen: (open: boolean) => void;
+  setEyedropperTarget: (target: 'outline' | 'solid_bg' | 'shadow' | null) => void;
+
+  // Prompting & Masking
+  addPromptPoint: (point: PromptPoint) => void;
+  setPromptBox: (box: PromptBox | null) => void;
+  requestHoverPreview: (x: number, y: number) => void;
+  clearHoverPreview: () => void;
+  cycleGranularity: () => void;
+  setGranularity: (g: 0 | 1 | 2) => void;
+  pushHistorySnapshot: () => void;
+  commitManualDelta: (delta: Int16Array) => void;
+  resetManualEdits: () => void;
+  clearSelection: () => void;
+  undo: () => void;
+  redo: () => void;
+
+  // Styling
+  updateEdgeRefine: (patch: Partial<EdgeRefineSettings>) => void;
+  updateOutline: (patch: Partial<OutlineSettings>) => void;
+  updateBackground: (patch: Partial<BackgroundSettings>) => void;
+  updateShadow: (patch: Partial<DropShadowSettings>) => void;
+
+  // Cutouts
+  saveCurrentCutoutToTray: () => Promise<void>;
+  loadCutoutForEdit: (id: string) => void;
+  removeCutout: (id: string) => void;
+
+  // Scene Composer
+  setSceneAspect: (aspect: SceneAspectPreset) => void;
+  addCutoutToScene: (cutoutId: string) => void;
+  updateSceneLayer: (id: string, patch: Partial<SceneLayer>) => void;
+  selectSceneLayer: (id: string | null) => void;
+  bringLayerForward: (id: string) => void;
+  sendLayerBackward: (id: string) => void;
+  removeSceneLayer: (id: string) => void;
+}
+
+function createWorker(
+  onMessage: (msg: WorkerOutboundMessage) => void
+): Worker {
+  if (workerInstance) {
+    workerInstance.terminate();
+  }
+  const w = new Worker(
+    new URL('../workers/segmentation.worker.ts', import.meta.url),
+    { type: 'module' }
+  );
+  w.onmessage = (e: MessageEvent<WorkerOutboundMessage>) => onMessage(e.data);
+  w.onerror = (err) => {
+    onMessage({
+      type: 'ERROR',
+      message: err.message || 'Segmentation worker crashed',
+      fatal: true,
+    });
+  };
+  workerInstance = w;
+  return w;
+}
+
+function postToWorker(msg: WorkerInboundMessage) {
+  workerInstance?.postMessage(msg);
+}
+
+function recomputeFinalAlpha(state: {
+  aiAlpha: Uint8ClampedArray | null;
+  manualDelta: Int16Array | null;
+  imageWidth: number;
+  imageHeight: number;
+  style: StyleSettings;
+}): Uint8ClampedArray | null {
+  if (!state.aiAlpha && !state.manualDelta) return null;
+  if (state.imageWidth === 0 || state.imageHeight === 0) return null;
+  return composeFinalAlpha(
+    state.aiAlpha,
+    state.manualDelta,
+    state.imageWidth,
+    state.imageHeight,
+    state.style.edgeRefine.expandContract,
+    state.style.edgeRefine.feather
+  );
+}
+
+function snapshotFromState(s: EditorState): HistorySnapshot {
+  return {
+    promptPoints: s.promptPoints,
+    promptBox: s.promptBox,
+    granularity: s.granularity,
+    rawMasks: s.rawMasks,
+    aiAlpha: s.aiAlpha,
+    manualDelta: s.manualDelta,
+  };
+}
+
+export const useEditorStore = create<EditorState>((set, get) => {
+  const handleWorkerMessage = (msg: WorkerOutboundMessage) => {
+    const state = get();
+    switch (msg.type) {
+      case 'MODEL_PROGRESS':
+        set({ modelProgress: msg.progress, workerStatus: 'loading_model' });
+        break;
+      case 'MODEL_READY':
+        set({
+          activeModelConfig: msg.config,
+          workerStatus: state.sourceBitmap ? 'encoding' : 'model_ready',
+          modelProgress: null,
+          workerError: null,
+        });
+        // If an image is already loaded (e.g. user switched model), re-encode it
+        if (state.sourceBitmap && state.imageId) {
+          const canvas = document.createElement('canvas');
+          canvas.width = state.imageWidth;
+          canvas.height = state.imageHeight;
+          const ctx = canvas.getContext('2d');
+          if (ctx) {
+            ctx.drawImage(state.sourceBitmap, 0, 0);
+            const imgData = ctx.getImageData(
+              0,
+              0,
+              state.imageWidth,
+              state.imageHeight
+            );
+            postToWorker({
+              type: 'ENCODE_IMAGE',
+              imageData: imgData,
+              imageId: state.imageId,
+            });
+          }
+        }
+        break;
+      case 'EMBEDDING_READY':
+        if (msg.imageId === state.imageId) {
+          set({ embeddingReady: true, workerStatus: 'ready' });
+        }
+        break;
+      case 'MASK_RESULT': {
+        if (msg.imageId !== state.imageId) return;
+
+        const raw: RawSamMasks = {
+          logits: msg.logits,
+          maskWidth: msg.maskWidth,
+          maskHeight: msg.maskHeight,
+          reshapedWidth: msg.reshapedWidth,
+          reshapedHeight: msg.reshapedHeight,
+          inputSize: msg.inputSize,
+          iouScores: msg.iouScores,
+        };
+
+        if (msg.isHover) {
+          if (msg.requestId < latestHoverRequestId) return;
+          // Pick highest IoU score for hover preview
+          const bestIdx = msg.iouScores.indexOf(
+            Math.max(...msg.iouScores)
+          ) as 0 | 1 | 2;
+          const hoverMask = upsampleSamLogitsToNative(
+            raw,
+            bestIdx,
+            state.imageWidth,
+            state.imageHeight
+          );
+          set({ hoverAlpha: hoverMask });
+        } else {
+          if (msg.requestId < latestClickRequestId) return;
+          // Pick best mask if first prompt, or keep current granularity
+          let gran = state.granularity;
+          if (state.promptPoints.length <= 1 && !state.rawMasks) {
+            gran = msg.iouScores.indexOf(Math.max(...msg.iouScores)) as 0 | 1 | 2;
+          }
+          const aiAlpha = upsampleSamLogitsToNative(
+            raw,
+            gran,
+            state.imageWidth,
+            state.imageHeight
+          );
+          const finalAlpha = recomputeFinalAlpha({
+            aiAlpha,
+            manualDelta: state.manualDelta,
+            imageWidth: state.imageWidth,
+            imageHeight: state.imageHeight,
+            style: state.style,
+          });
+          set((prev) => ({
+            rawMasks: raw,
+            granularity: gran,
+            aiAlpha,
+            finalAlpha,
+            hoverAlpha: null,
+            workerStatus: 'ready',
+            maskVersion: prev.maskVersion + 1,
+          }));
+        }
+        break;
+      }
+      case 'ERROR':
+        set({
+          workerError: msg.message,
+          workerStatus: msg.fatal ? 'error' : 'ready',
+        });
+        break;
+    }
+  };
+
+  const launchWorkerWithTier = (
+    tier: ModelTier,
+    caps: DeviceCapabilities
+  ) => {
+    const config = resolveModelConfig(tier, caps);
+    set({
+      requestedTier: tier,
+      activeModelConfig: config,
+      workerStatus: 'loading_model',
+      workerError: null,
+      embeddingReady: false,
+    });
+    createWorker(handleWorkerMessage);
+    postToWorker({ type: 'INIT_MODEL', config });
+  };
+
+  return {
+    capabilities: null,
+    requestedTier: getSavedModelTier(),
+    activeModelConfig: null,
+    workerStatus: 'idle',
+    modelProgress: null,
+    workerError: null,
+
+    imageId: null,
+    fileName: '',
+    sourceBitmap: null,
+    imageWidth: 0,
+    imageHeight: 0,
+    embeddingReady: false,
+
+    mode: 'extract',
+    activeTool: 'smart_click',
+    brushSize: 28,
+    brushHardness: 80,
+    inspectorOpen: false,
+    exportModalOpen: false,
+    eyedropperTarget: null,
+
+    promptPoints: [],
+    promptBox: null,
+    granularity: 2,
+    rawMasks: null,
+    hoverAlpha: null,
+    aiAlpha: null,
+    manualDelta: null,
+    finalAlpha: null,
+    maskVersion: 0,
+
+    canUndo: false,
+    canRedo: false,
+
+    style: DEFAULT_STYLE,
+    cutouts: [],
+    sceneAspect: 'original',
+    sceneLayers: [],
+    selectedLayerId: null,
+
+    initApp: async () => {
+      const caps = await detectDeviceCapabilities();
+      const savedTier = getSavedModelTier();
+      set({ capabilities: caps });
+      launchWorkerWithTier(savedTier, caps);
+    },
+
+    setModelTier: (tier) => {
+      saveModelTier(tier);
+      const caps = get().capabilities;
+      if (caps) {
+        launchWorkerWithTier(tier, caps);
+      }
+    },
+
+    loadImageFile: async (file) => {
+      const bitmap = await createImageBitmap(file);
+      const imageId = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+      const width = bitmap.width;
+      const height = bitmap.height;
+
+      const canvas = document.createElement('canvas');
+      canvas.width = width;
+      canvas.height = height;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return;
+      ctx.drawImage(bitmap, 0, 0);
+      const imageData = ctx.getImageData(0, 0, width, height);
+
+      history.clear();
+      set({
+        imageId,
+        fileName: file.name,
+        sourceBitmap: bitmap,
+        imageWidth: width,
+        imageHeight: height,
+        embeddingReady: false,
+        workerStatus:
+          get().workerStatus === 'loading_model' ? 'loading_model' : 'encoding',
+        promptPoints: [],
+        promptBox: null,
+        rawMasks: null,
+        hoverAlpha: null,
+        aiAlpha: null,
+        manualDelta: null,
+        finalAlpha: null,
+        canUndo: false,
+        canRedo: false,
+        mode: 'extract',
+      });
+
+      if (get().workerStatus !== 'loading_model') {
+        postToWorker({ type: 'ENCODE_IMAGE', imageData, imageId });
+      }
+    },
+
+    setMode: (mode) => set({ mode }),
+    setActiveTool: (activeTool) => set({ activeTool }),
+    setBrushSize: (brushSize) => set({ brushSize }),
+    setBrushHardness: (brushHardness) => set({ brushHardness }),
+    setInspectorOpen: (inspectorOpen) => set({ inspectorOpen }),
+    setExportModalOpen: (exportModalOpen) => set({ exportModalOpen }),
+    setEyedropperTarget: (eyedropperTarget) => set({ eyedropperTarget }),
+
+    pushHistorySnapshot: () => {
+      const state = get();
+      history.push(snapshotFromState(state));
+      set({ canUndo: history.canUndo(), canRedo: history.canRedo() });
+    },
+
+    addPromptPoint: (point) => {
+      const state = get();
+      if (!state.embeddingReady || !state.imageId) return;
+
+      history.push(snapshotFromState(state));
+      const nextPoints = [...state.promptPoints, point];
+      const reqId = ++decodeRequestCounter;
+      latestClickRequestId = reqId;
+
+      set({
+        promptPoints: nextPoints,
+        workerStatus: 'decoding',
+        canUndo: history.canUndo(),
+        canRedo: history.canRedo(),
+      });
+
+      postToWorker({
+        type: 'DECODE_PROMPT',
+        imageId: state.imageId,
+        points: nextPoints,
+        box: state.promptBox,
+        requestId: reqId,
+        isHover: false,
+      });
+    },
+
+    setPromptBox: (box) => {
+      const state = get();
+      if (!state.embeddingReady || !state.imageId || !box) return;
+
+      history.push(snapshotFromState(state));
+      const reqId = ++decodeRequestCounter;
+      latestClickRequestId = reqId;
+
+      set({
+        promptBox: box,
+        workerStatus: 'decoding',
+        canUndo: history.canUndo(),
+        canRedo: history.canRedo(),
+      });
+
+      postToWorker({
+        type: 'DECODE_PROMPT',
+        imageId: state.imageId,
+        points: state.promptPoints,
+        box,
+        requestId: reqId,
+        isHover: false,
+      });
+    },
+
+    requestHoverPreview: (x, y) => {
+      const state = get();
+      if (
+        !state.embeddingReady ||
+        !state.imageId ||
+        state.activeTool !== 'smart_click' ||
+        state.promptPoints.length > 0 ||
+        state.promptBox !== null
+      ) {
+        return;
+      }
+      const reqId = ++decodeRequestCounter;
+      latestHoverRequestId = reqId;
+      postToWorker({
+        type: 'DECODE_PROMPT',
+        imageId: state.imageId,
+        points: [{ x, y, label: 1 }],
+        box: null,
+        requestId: reqId,
+        isHover: true,
+      });
+    },
+
+    clearHoverPreview: () => {
+      latestHoverRequestId = ++decodeRequestCounter;
+      if (get().hoverAlpha) {
+        set({ hoverAlpha: null });
+      }
+    },
+
+    cycleGranularity: () => {
+      const state = get();
+      const next = ((state.granularity + 1) % 3) as 0 | 1 | 2;
+      state.setGranularity(next);
+    },
+
+    setGranularity: (granularity) => {
+      const state = get();
+      if (!state.rawMasks) {
+        set({ granularity });
+        return;
+      }
+      history.push(snapshotFromState(state));
+      const aiAlpha = upsampleSamLogitsToNative(
+        state.rawMasks,
+        granularity,
+        state.imageWidth,
+        state.imageHeight
+      );
+      const finalAlpha = recomputeFinalAlpha({
+        aiAlpha,
+        manualDelta: state.manualDelta,
+        imageWidth: state.imageWidth,
+        imageHeight: state.imageHeight,
+        style: state.style,
+      });
+      set((prev) => ({
+        granularity,
+        aiAlpha,
+        finalAlpha,
+        maskVersion: prev.maskVersion + 1,
+        canUndo: history.canUndo(),
+        canRedo: history.canRedo(),
+      }));
+    },
+
+    commitManualDelta: (delta) => {
+      const state = get();
+      const finalAlpha = recomputeFinalAlpha({
+        aiAlpha: state.aiAlpha,
+        manualDelta: delta,
+        imageWidth: state.imageWidth,
+        imageHeight: state.imageHeight,
+        style: state.style,
+      });
+      set((prev) => ({
+        manualDelta: delta,
+        finalAlpha,
+        maskVersion: prev.maskVersion + 1,
+      }));
+    },
+
+    resetManualEdits: () => {
+      const state = get();
+      if (!state.manualDelta) return;
+      history.push(snapshotFromState(state));
+      const finalAlpha = recomputeFinalAlpha({
+        aiAlpha: state.aiAlpha,
+        manualDelta: null,
+        imageWidth: state.imageWidth,
+        imageHeight: state.imageHeight,
+        style: state.style,
+      });
+      set((prev) => ({
+        manualDelta: null,
+        finalAlpha,
+        maskVersion: prev.maskVersion + 1,
+        canUndo: history.canUndo(),
+        canRedo: history.canRedo(),
+      }));
+    },
+
+    clearSelection: () => {
+      const state = get();
+      if (
+        state.promptPoints.length === 0 &&
+        !state.promptBox &&
+        !state.aiAlpha &&
+        !state.manualDelta
+      ) {
+        return;
+      }
+      history.push(snapshotFromState(state));
+      set((prev) => ({
+        promptPoints: [],
+        promptBox: null,
+        rawMasks: null,
+        aiAlpha: null,
+        manualDelta: null,
+        finalAlpha: null,
+        hoverAlpha: null,
+        maskVersion: prev.maskVersion + 1,
+        canUndo: history.canUndo(),
+        canRedo: history.canRedo(),
+      }));
+    },
+
+    undo: () => {
+      const state = get();
+      const restored = history.undo(snapshotFromState(state));
+      if (!restored) return;
+      const finalAlpha = recomputeFinalAlpha({
+        aiAlpha: restored.aiAlpha,
+        manualDelta: restored.manualDelta,
+        imageWidth: state.imageWidth,
+        imageHeight: state.imageHeight,
+        style: state.style,
+      });
+      set((prev) => ({
+        ...restored,
+        finalAlpha,
+        maskVersion: prev.maskVersion + 1,
+        canUndo: history.canUndo(),
+        canRedo: history.canRedo(),
+      }));
+    },
+
+    redo: () => {
+      const state = get();
+      const restored = history.redo(snapshotFromState(state));
+      if (!restored) return;
+      const finalAlpha = recomputeFinalAlpha({
+        aiAlpha: restored.aiAlpha,
+        manualDelta: restored.manualDelta,
+        imageWidth: state.imageWidth,
+        imageHeight: state.imageHeight,
+        style: state.style,
+      });
+      set((prev) => ({
+        ...restored,
+        finalAlpha,
+        maskVersion: prev.maskVersion + 1,
+        canUndo: history.canUndo(),
+        canRedo: history.canRedo(),
+      }));
+    },
+
+    updateEdgeRefine: (patch) => {
+      const state = get();
+      const nextStyle: StyleSettings = {
+        ...state.style,
+        edgeRefine: { ...state.style.edgeRefine, ...patch },
+      };
+      const finalAlpha = recomputeFinalAlpha({
+        aiAlpha: state.aiAlpha,
+        manualDelta: state.manualDelta,
+        imageWidth: state.imageWidth,
+        imageHeight: state.imageHeight,
+        style: nextStyle,
+      });
+      set((prev) => ({
+        style: nextStyle,
+        finalAlpha,
+        maskVersion: prev.maskVersion + 1,
+      }));
+    },
+
+    updateOutline: (patch) =>
+      set((state) => ({
+        style: {
+          ...state.style,
+          outline: { ...state.style.outline, ...patch },
+        },
+      })),
+
+    updateBackground: (patch) =>
+      set((state) => ({
+        style: {
+          ...state.style,
+          background: { ...state.style.background, ...patch },
+        },
+      })),
+
+    updateShadow: (patch) =>
+      set((state) => ({
+        style: {
+          ...state.style,
+          shadow: { ...state.style.shadow, ...patch },
+        },
+      })),
+
+    saveCurrentCutoutToTray: async () => {
+      const state = get();
+      if (!state.sourceBitmap || !state.finalAlpha) return;
+
+      const bbox = computeMaskBoundingBox(
+        state.finalAlpha,
+        state.imageWidth,
+        state.imageHeight
+      );
+      if (!bbox) return;
+
+      // Crop source bitmap to bbox at 1:1 native resolution
+      const croppedBitmap = await createImageBitmap(
+        state.sourceBitmap,
+        bbox.x,
+        bbox.y,
+        bbox.width,
+        bbox.height
+      );
+
+      // Extract cropped alpha mask
+      const croppedAlpha = new Uint8ClampedArray(bbox.width * bbox.height);
+      for (let y = 0; y < bbox.height; y++) {
+        const srcStart = (bbox.y + y) * state.imageWidth + bbox.x;
+        croppedAlpha.set(
+          state.finalAlpha.subarray(srcStart, srcStart + bbox.width),
+          y * bbox.width
+        );
+      }
+
+      // Generate small thumbnail URL for tray
+      const previewStyle: StyleSettings = {
+        ...state.style,
+        background: { ...DEFAULT_STYLE.background, type: 'transparent' },
+      };
+      const fullCutoutCanvas = renderStyledCutout(
+        croppedBitmap,
+        croppedAlpha,
+        bbox.width,
+        bbox.height,
+        previewStyle
+      );
+      const thumbCanvas = document.createElement('canvas');
+      const maxThumb = 140;
+      const scale = Math.min(
+        1,
+        maxThumb / Math.max(fullCutoutCanvas.width, fullCutoutCanvas.height)
+      );
+      thumbCanvas.width = Math.max(1, Math.round(fullCutoutCanvas.width * scale));
+      thumbCanvas.height = Math.max(
+        1,
+        Math.round(fullCutoutCanvas.height * scale)
+      );
+      const tCtx = thumbCanvas.getContext('2d');
+      tCtx?.drawImage(
+        fullCutoutCanvas,
+        0,
+        0,
+        thumbCanvas.width,
+        thumbCanvas.height
+      );
+      const thumbnailUrl = thumbCanvas.toDataURL('image/png');
+
+      const item: CutoutItem = {
+        id: `cutout-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        name: `Cutout ${state.cutouts.length + 1}`,
+        createdAt: Date.now(),
+        bbox,
+        croppedBitmap,
+        alphaMask: croppedAlpha,
+        thumbnailUrl,
+        style: structuredClone({
+          ...state.style,
+          background: {
+            ...state.style.background,
+            customImageBitmap: null,
+          },
+        }),
+        sourcePromptPoints: state.promptPoints.map((p) => ({ ...p })),
+        sourcePromptBox: state.promptBox ? { ...state.promptBox } : null,
+        sourceGranularity: state.granularity,
+      };
+
+      // Save to tray and clear active prompt points so user can extract next item
+      history.clear();
+      set((prev) => ({
+        cutouts: [...prev.cutouts, item],
+        promptPoints: [],
+        promptBox: null,
+        rawMasks: null,
+        aiAlpha: null,
+        manualDelta: null,
+        finalAlpha: null,
+        hoverAlpha: null,
+        canUndo: false,
+        canRedo: false,
+        maskVersion: prev.maskVersion + 1,
+      }));
+    },
+
+    loadCutoutForEdit: (id) => {
+      const state = get();
+      const item = state.cutouts.find((c) => c.id === id);
+      if (!item || !state.sourceBitmap) return;
+
+      // Reconstruct full-canvas alpha from item's cropped alpha
+      const fullAlpha = new Uint8ClampedArray(
+        state.imageWidth * state.imageHeight
+      );
+      for (let y = 0; y < item.bbox.height; y++) {
+        const dstStart = (item.bbox.y + y) * state.imageWidth + item.bbox.x;
+        fullAlpha.set(
+          item.alphaMask.subarray(
+            y * item.bbox.width,
+            (y + 1) * item.bbox.width
+          ),
+          dstStart
+        );
+      }
+
+      history.clear();
+      set((prev) => ({
+        mode: 'extract',
+        promptPoints: item.sourcePromptPoints.map((p) => ({ ...p })),
+        promptBox: item.sourcePromptBox ? { ...item.sourcePromptBox } : null,
+        granularity: item.sourceGranularity,
+        aiAlpha: fullAlpha,
+        manualDelta: null,
+        finalAlpha: fullAlpha,
+        style: {
+          ...item.style,
+          background: state.style.background,
+        },
+        maskVersion: prev.maskVersion + 1,
+        canUndo: false,
+        canRedo: false,
+      }));
+    },
+
+    removeCutout: (id) =>
+      set((state) => ({
+        cutouts: state.cutouts.filter((c) => c.id !== id),
+        sceneLayers: state.sceneLayers.filter((l) => l.cutoutId !== id),
+      })),
+
+    setSceneAspect: (sceneAspect) => set({ sceneAspect }),
+
+    addCutoutToScene: (cutoutId) => {
+      const state = get();
+      const cutout = state.cutouts.find((c) => c.id === cutoutId);
+      if (!cutout) return;
+
+      const maxZ = state.sceneLayers.reduce(
+        (m, l) => Math.max(m, l.zIndex),
+        0
+      );
+      const sceneW = state.imageWidth || 1080;
+      const sceneH = state.imageHeight || 1080;
+
+      const newLayer: SceneLayer = {
+        id: `layer-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        cutoutId: cutout.id,
+        name: cutout.name,
+        x: sceneW / 2,
+        y: sceneH / 2,
+        scaleX: 1,
+        scaleY: 1,
+        rotation: 0,
+        flipH: false,
+        zIndex: maxZ + 1,
+        visible: true,
+      };
+
+      set({
+        sceneLayers: [...state.sceneLayers, newLayer],
+        selectedLayerId: newLayer.id,
+      });
+    },
+
+    updateSceneLayer: (id, patch) =>
+      set((state) => ({
+        sceneLayers: state.sceneLayers.map((l) =>
+          l.id === id ? { ...l, ...patch } : l
+        ),
+      })),
+
+    selectSceneLayer: (selectedLayerId) => set({ selectedLayerId }),
+
+    bringLayerForward: (id) =>
+      set((state) => {
+        const sorted = [...state.sceneLayers].sort((a, b) => a.zIndex - b.zIndex);
+        const idx = sorted.findIndex((l) => l.id === id);
+        if (idx === -1 || idx === sorted.length - 1) return state;
+        const current = sorted[idx];
+        const next = sorted[idx + 1];
+        return {
+          sceneLayers: state.sceneLayers.map((l) => {
+            if (l.id === current.id) return { ...l, zIndex: next.zIndex };
+            if (l.id === next.id) return { ...l, zIndex: current.zIndex };
+            return l;
+          }),
+        };
+      }),
+
+    sendLayerBackward: (id) =>
+      set((state) => {
+        const sorted = [...state.sceneLayers].sort((a, b) => a.zIndex - b.zIndex);
+        const idx = sorted.findIndex((l) => l.id === id);
+        if (idx <= 0) return state;
+        const current = sorted[idx];
+        const prev = sorted[idx - 1];
+        return {
+          sceneLayers: state.sceneLayers.map((l) => {
+            if (l.id === current.id) return { ...l, zIndex: prev.zIndex };
+            if (l.id === prev.id) return { ...l, zIndex: current.zIndex };
+            return l;
+          }),
+        };
+      }),
+
+    removeSceneLayer: (id) =>
+      set((state) => ({
+        sceneLayers: state.sceneLayers.filter((l) => l.id !== id),
+        selectedLayerId:
+          state.selectedLayerId === id ? null : state.selectedLayerId,
+      })),
+  };
+});

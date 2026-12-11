@@ -1,0 +1,434 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ArrowDown,
+  ArrowUp,
+  FlipHorizontal2,
+  Maximize2,
+  Trash2,
+  ZoomIn,
+  ZoomOut,
+} from 'lucide-react';
+import { renderSceneComposition } from '../../engine/compositor';
+import { useEditorStore } from '../../store/useEditorStore';
+import type { SceneAspectPreset } from '../../types/editor';
+
+export function getSceneDimensions(
+  aspect: SceneAspectPreset,
+  origW: number,
+  origH: number
+): { width: number; height: number } {
+  const baseW = origW || 1080;
+  const baseH = origH || 1080;
+  if (aspect === 'original') return { width: baseW, height: baseH };
+  const maxDim = Math.max(baseW, baseH, 1080);
+  if (aspect === '1:1') return { width: maxDim, height: maxDim };
+  if (aspect === '4:5')
+    return { width: Math.round(maxDim * 0.8), height: maxDim };
+  // 16:9
+  return { width: maxDim, height: Math.round((maxDim * 9) / 16) };
+}
+
+export const SceneComposerCanvas: React.FC = () => {
+  const containerRef = useRef<HTMLDivElement>(null);
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+
+  const {
+    imageWidth,
+    imageHeight,
+    sourceBitmap,
+    style,
+    cutouts,
+    sceneAspect,
+    sceneLayers,
+    selectedLayerId,
+    setSceneAspect,
+    selectSceneLayer,
+    updateSceneLayer,
+    bringLayerForward,
+    sendLayerBackward,
+    removeSceneLayer,
+  } = useEditorStore();
+
+  const { width: sceneW, height: sceneH } = useMemo(
+    () => getSceneDimensions(sceneAspect, imageWidth, imageHeight),
+    [sceneAspect, imageWidth, imageHeight]
+  );
+
+  const [zoom, setZoom] = useState(0.5);
+  const [pan, setPan] = useState({ x: 40, y: 40 });
+
+  const interactionRef = useRef<
+    | {
+        type: 'move';
+        layerId: string;
+        startX: number;
+        startY: number;
+        origX: number;
+        origY: number;
+      }
+    | {
+        type: 'scale';
+        layerId: string;
+        cx: number;
+        cy: number;
+        startDist: number;
+        origScaleX: number;
+        origScaleY: number;
+      }
+    | {
+        type: 'rotate';
+        layerId: string;
+        cx: number;
+        cy: number;
+        startAngle: number;
+        origRot: number;
+      }
+    | {
+        type: 'pan';
+        startX: number;
+        startY: number;
+        origPanX: number;
+        origPanY: number;
+      }
+    | null
+  >(null);
+
+  const fitToViewport = useCallback(() => {
+    const container = containerRef.current;
+    if (!container) return;
+    const rect = container.getBoundingClientRect();
+    const pad = 64;
+    const scale = Math.min(
+      (rect.width - pad) / sceneW,
+      (rect.height - pad) / sceneH,
+      1
+    );
+    const safeScale = Math.max(0.05, scale);
+    setZoom(safeScale);
+    setPan({
+      x: (rect.width - sceneW * safeScale) / 2,
+      y: (rect.height - sceneH * safeScale) / 2,
+    });
+  }, [sceneW, sceneH]);
+
+  useEffect(() => {
+    fitToViewport();
+  }, [fitToViewport]);
+
+  // Render scene composition
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const composed = renderSceneComposition(
+      sceneW,
+      sceneH,
+      style.background,
+      sourceBitmap,
+      sceneLayers,
+      cutouts
+    );
+    canvas.width = sceneW;
+    canvas.height = sceneH;
+    const ctx = canvas.getContext('2d');
+    ctx?.drawImage(composed, 0, 0);
+  }, [sceneW, sceneH, style.background, sourceBitmap, sceneLayers, cutouts]);
+
+  const screenToScene = (clientX: number, clientY: number) => {
+    const rect = containerRef.current?.getBoundingClientRect();
+    if (!rect) return { x: 0, y: 0 };
+    return {
+      x: (clientX - rect.left - pan.x) / zoom,
+      y: (clientY - rect.top - pan.y) / zoom,
+    };
+  };
+
+  const selectedLayer = sceneLayers.find((l) => l.id === selectedLayerId);
+  const selectedCutout = selectedLayer
+    ? cutouts.find((c) => c.id === selectedLayer.cutoutId)
+    : null;
+
+  const handleCanvasPointerDown = (e: React.PointerEvent) => {
+    if (e.button === 1) {
+      interactionRef.current = {
+        type: 'pan',
+        startX: e.clientX,
+        startY: e.clientY,
+        origPanX: pan.x,
+        origPanY: pan.y,
+      };
+      return;
+    }
+
+    const pt = screenToScene(e.clientX, e.clientY);
+    // Hit test layers top-to-bottom
+    const sorted = [...sceneLayers].sort((a, b) => b.zIndex - a.zIndex);
+    for (const layer of sorted) {
+      const c = cutouts.find((item) => item.id === layer.cutoutId);
+      if (!c) continue;
+      const hw = (c.bbox.width * Math.abs(layer.scaleX)) / 2;
+      const hh = (c.bbox.height * Math.abs(layer.scaleY)) / 2;
+      if (
+        pt.x >= layer.x - hw &&
+        pt.x <= layer.x + hw &&
+        pt.y >= layer.y - hh &&
+        pt.y <= layer.y + hh
+      ) {
+        selectSceneLayer(layer.id);
+        interactionRef.current = {
+          type: 'move',
+          layerId: layer.id,
+          startX: pt.x,
+          startY: pt.y,
+          origX: layer.x,
+          origY: layer.y,
+        };
+        return;
+      }
+    }
+
+    selectSceneLayer(null);
+  };
+
+  const handlePointerMove = (e: React.PointerEvent) => {
+    const act = interactionRef.current;
+    if (!act) return;
+
+    if (act.type === 'pan') {
+      setPan({
+        x: act.origPanX + (e.clientX - act.startX),
+        y: act.origPanY + (e.clientY - act.startY),
+      });
+      return;
+    }
+
+    const pt = screenToScene(e.clientX, e.clientY);
+    if (act.type === 'move') {
+      updateSceneLayer(act.layerId, {
+        x: act.origX + (pt.x - act.startX),
+        y: act.origY + (pt.y - act.startY),
+      });
+    } else if (act.type === 'scale') {
+      const dist = Math.max(10, Math.hypot(pt.x - act.cx, pt.y - act.cy));
+      const ratio = dist / act.startDist;
+      updateSceneLayer(act.layerId, {
+        scaleX: Math.max(0.05, act.origScaleX * ratio),
+        scaleY: Math.max(0.05, act.origScaleY * ratio),
+      });
+    } else if (act.type === 'rotate') {
+      const angle = Math.atan2(pt.y - act.cy, pt.x - act.cx);
+      updateSceneLayer(act.layerId, {
+        rotation: act.origRot + (angle - act.startAngle),
+      });
+    }
+  };
+
+  const handlePointerUp = () => {
+    interactionRef.current = null;
+  };
+
+  return (
+    <div
+      ref={containerRef}
+      onWheel={(e) => {
+        e.preventDefault();
+        const factor = e.deltaY < 0 ? 1.12 : 1 / 1.12;
+        setZoom((z) => Math.min(8, Math.max(0.05, z * factor)));
+      }}
+      onPointerDown={handleCanvasPointerDown}
+      onPointerMove={handlePointerMove}
+      onPointerUp={handlePointerUp}
+      className="relative flex-1 h-full overflow-hidden checkerboard-bg select-none"
+    >
+      {/* Top Floating Aspect & Layer Bar */}
+      <div
+        onPointerDown={(e) => e.stopPropagation()}
+        className="absolute top-3 left-1/2 -translate-x-1/2 z-20 flex items-center gap-2 bg-slate-900/95 border border-slate-700 rounded-xl px-3 py-1.5 shadow-xl text-xs"
+      >
+        <span className="text-slate-400">Artboard:</span>
+        {(['original', '1:1', '4:5', '16:9'] as SceneAspectPreset[]).map(
+          (preset) => (
+            <button
+              key={preset}
+              onClick={() => setSceneAspect(preset)}
+              className={`px-2 py-1 rounded-md capitalize cursor-pointer transition-colors ${
+                sceneAspect === preset
+                  ? 'bg-blue-600 text-white'
+                  : 'text-slate-300 hover:bg-slate-800'
+              }`}
+            >
+              {preset}
+            </button>
+          )
+        )}
+        <span className="text-[11px] font-mono text-slate-500 pl-1">
+          {sceneW}×{sceneH}
+        </span>
+
+        {selectedLayer && (
+          <>
+            <div className="w-px h-4 bg-slate-700 mx-1" />
+            <button
+              onClick={() =>
+                updateSceneLayer(selectedLayer.id, {
+                  flipH: !selectedLayer.flipH,
+                })
+              }
+              title="Flip Horizontal"
+              className="p-1 rounded hover:bg-slate-800 text-slate-200 cursor-pointer"
+            >
+              <FlipHorizontal2 className="w-3.5 h-3.5" />
+            </button>
+            <button
+              onClick={() => bringLayerForward(selectedLayer.id)}
+              title="Bring Forward"
+              className="p-1 rounded hover:bg-slate-800 text-slate-200 cursor-pointer"
+            >
+              <ArrowUp className="w-3.5 h-3.5" />
+            </button>
+            <button
+              onClick={() => sendLayerBackward(selectedLayer.id)}
+              title="Send Backward"
+              className="p-1 rounded hover:bg-slate-800 text-slate-200 cursor-pointer"
+            >
+              <ArrowDown className="w-3.5 h-3.5" />
+            </button>
+            <button
+              onClick={() => removeSceneLayer(selectedLayer.id)}
+              title="Remove Layer"
+              className="p-1 rounded hover:bg-red-600/20 text-red-400 cursor-pointer"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+            </button>
+          </>
+        )}
+      </div>
+
+      {/* Empty Hint */}
+      {sceneLayers.length === 0 && (
+        <div className="absolute inset-0 flex items-center justify-center pointer-events-none z-10">
+          <div className="bg-slate-900/90 border border-slate-700 rounded-xl px-5 py-3 text-xs text-slate-300 shadow-lg">
+            Click any cutout in the{' '}
+            <strong className="text-blue-400">Bottom Cutout Tray</strong> to
+            place it onto the scene artboard.
+          </div>
+        </div>
+      )}
+
+      {/* Artboard */}
+      <div
+        style={{
+          transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
+          transformOrigin: '0 0',
+          width: sceneW,
+          height: sceneH,
+        }}
+        className="absolute top-0 left-0 border border-slate-700 shadow-2xl"
+      >
+        <canvas
+          ref={canvasRef}
+          style={{ width: sceneW, height: sceneH }}
+          className="block"
+        />
+
+        {/* Transform Handles for Selected Layer */}
+        {selectedLayer && selectedCutout && (
+          <div
+            style={{
+              left: selectedLayer.x,
+              top: selectedLayer.y,
+              width: selectedCutout.bbox.width * selectedLayer.scaleX,
+              height: selectedCutout.bbox.height * selectedLayer.scaleY,
+              transform: `translate(-50%, -50%) rotate(${selectedLayer.rotation}rad)`,
+              borderWidth: Math.max(1.5, 2 / zoom),
+            }}
+            className="absolute border-blue-400 pointer-events-none"
+          >
+            {/* Top Rotation Handle */}
+            <div
+              onPointerDown={(e) => {
+                e.stopPropagation();
+                const pt = screenToScene(e.clientX, e.clientY);
+                interactionRef.current = {
+                  type: 'rotate',
+                  layerId: selectedLayer.id,
+                  cx: selectedLayer.x,
+                  cy: selectedLayer.y,
+                  startAngle: Math.atan2(
+                    pt.y - selectedLayer.y,
+                    pt.x - selectedLayer.x
+                  ),
+                  origRot: selectedLayer.rotation,
+                };
+              }}
+              style={{
+                width: 14 / zoom,
+                height: 14 / zoom,
+                top: -24 / zoom,
+                left: '50%',
+                transform: 'translate(-50%, -50%)',
+                borderWidth: 2 / zoom,
+              }}
+              className="absolute rounded-full bg-blue-500 border-white pointer-events-auto cursor-grab"
+            />
+
+            {/* Bottom-Right Scale Handle */}
+            <div
+              onPointerDown={(e) => {
+                e.stopPropagation();
+                const pt = screenToScene(e.clientX, e.clientY);
+                interactionRef.current = {
+                  type: 'scale',
+                  layerId: selectedLayer.id,
+                  cx: selectedLayer.x,
+                  cy: selectedLayer.y,
+                  startDist: Math.max(
+                    10,
+                    Math.hypot(pt.x - selectedLayer.x, pt.y - selectedLayer.y)
+                  ),
+                  origScaleX: selectedLayer.scaleX,
+                  origScaleY: selectedLayer.scaleY,
+                };
+              }}
+              style={{
+                width: 14 / zoom,
+                height: 14 / zoom,
+                right: -7 / zoom,
+                bottom: -7 / zoom,
+                borderWidth: 2 / zoom,
+              }}
+              className="absolute bg-white border-blue-500 rounded-sm pointer-events-auto cursor-nwse-resize"
+            />
+          </div>
+        )}
+      </div>
+
+      {/* Zoom Controls */}
+      <div
+        onPointerDown={(e) => e.stopPropagation()}
+        className="absolute bottom-3 right-3 flex items-center gap-1 bg-slate-900/90 border border-slate-700 rounded-lg px-2 py-1 text-xs text-slate-300 shadow-lg"
+      >
+        <button
+          onClick={() => setZoom((z) => Math.max(0.05, z / 1.25))}
+          className="p-1 rounded hover:bg-slate-800 cursor-pointer"
+        >
+          <ZoomOut className="w-3.5 h-3.5" />
+        </button>
+        <span className="font-mono text-[11px] w-11 text-center">
+          {Math.round(zoom * 100)}%
+        </span>
+        <button
+          onClick={() => setZoom((z) => Math.min(8, z * 1.25))}
+          className="p-1 rounded hover:bg-slate-800 cursor-pointer"
+        >
+          <ZoomIn className="w-3.5 h-3.5" />
+        </button>
+        <button
+          onClick={fitToViewport}
+          className="p-1 rounded hover:bg-slate-800 cursor-pointer"
+        >
+          <Maximize2 className="w-3.5 h-3.5" />
+        </button>
+      </div>
+    </div>
+  );
+};

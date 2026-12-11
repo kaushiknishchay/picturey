@@ -1,0 +1,299 @@
+import {
+  AutoProcessor,
+  RawImage,
+  Sam2Model,
+  SamModel,
+  Tensor,
+  env,
+} from '@huggingface/transformers';
+import type {
+  ModelConfig,
+  PromptBox,
+  PromptPoint,
+  WorkerInboundMessage,
+  WorkerOutboundMessage,
+} from '../types/editor';
+
+// Always fetch from Hugging Face Hub and let the browser Cache API / Service Worker cache it
+env.allowLocalModels = false;
+
+let activeModel: SamModel | Sam2Model | null = null;
+let activeProcessor: Awaited<ReturnType<typeof AutoProcessor.from_pretrained>> | null =
+  null;
+
+// Cached per-image state
+let currentImageId: string | null = null;
+let currentEmbeddings: Record<string, Tensor> | null = null;
+let origWidth = 0;
+let origHeight = 0;
+let reshapedWidth = 1024;
+let reshapedHeight = 1024;
+let inputSize = 1024;
+
+function postMsg(msg: WorkerOutboundMessage, transfer?: Transferable[]) {
+  if (transfer && transfer.length > 0) {
+    self.postMessage(msg, { transfer });
+  } else {
+    self.postMessage(msg);
+  }
+}
+
+async function initModel(config: ModelConfig) {
+  // Dispose previous model if switching
+  if (activeModel) {
+    try {
+      await activeModel.dispose();
+    } catch {
+      // ignore disposal errors
+    }
+  }
+  activeModel = null;
+  activeProcessor = null;
+  currentEmbeddings = null;
+  currentImageId = null;
+
+  const progressCallback = (info: {
+    status: string;
+    file?: string;
+    progress?: number;
+    loaded?: number;
+    total?: number;
+  }) => {
+    postMsg({
+      type: 'MODEL_PROGRESS',
+      progress: {
+        status: info.status,
+        file: info.file,
+        progress: info.progress,
+        loaded: info.loaded,
+        total: info.total,
+      },
+    });
+  };
+
+  let resolvedConfig = { ...config };
+
+  try {
+    activeProcessor = await AutoProcessor.from_pretrained(resolvedConfig.modelId, {
+      progress_callback: progressCallback,
+    });
+
+    const loadModel = async (cfg: ModelConfig): Promise<SamModel | Sam2Model> => {
+      if (cfg.tier === 'hd') {
+        return (await Sam2Model.from_pretrained(cfg.modelId, {
+          dtype: cfg.dtype,
+          device: cfg.device,
+          progress_callback: progressCallback,
+        })) as Sam2Model;
+      }
+      return (await SamModel.from_pretrained(cfg.modelId, {
+        dtype: cfg.dtype,
+        device: cfg.device,
+        progress_callback: progressCallback,
+      })) as SamModel;
+    };
+
+    try {
+      activeModel = await loadModel(resolvedConfig);
+    } catch (webgpuErr) {
+      if (resolvedConfig.device === 'webgpu') {
+        console.warn('WebGPU initialization failed, falling back to WASM:', webgpuErr);
+        resolvedConfig = {
+          ...resolvedConfig,
+          device: 'wasm',
+          dtype: resolvedConfig.tier === 'lite' ? 'q8' : 'fp32',
+        };
+        activeModel = await loadModel(resolvedConfig);
+      } else {
+        throw webgpuErr;
+      }
+    }
+
+    postMsg({ type: 'MODEL_READY', config: resolvedConfig });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    postMsg({
+      type: 'ERROR',
+      message: `Failed to load AI model (${resolvedConfig.modelId}): ${message}`,
+      fatal: true,
+    });
+  }
+}
+
+async function encodeImage(imageData: ImageData, imageId: string) {
+  if (!activeModel || !activeProcessor) {
+    postMsg({ type: 'ERROR', message: 'Model not loaded yet.' });
+    return;
+  }
+
+  try {
+    origWidth = imageData.width;
+    origHeight = imageData.height;
+
+    const rawImage = new RawImage(
+      new Uint8ClampedArray(imageData.data),
+      imageData.width,
+      imageData.height,
+      4
+    ).rgb();
+
+    const inputs = await activeProcessor(rawImage);
+    const pixelValues: Tensor = inputs.pixel_values;
+
+    // Extract inputSize & reshaped_input_sizes
+    const pvDims = pixelValues.dims; // [1, 3, H, W]
+    inputSize = pvDims[pvDims.length - 1] ?? 1024;
+
+    if (inputs.reshaped_input_sizes && inputs.reshaped_input_sizes.length > 0) {
+      const reshaped = inputs.reshaped_input_sizes[0];
+      reshapedHeight = Number(reshaped[0]);
+      reshapedWidth = Number(reshaped[1]);
+    } else {
+      const scale = inputSize / Math.max(origWidth, origHeight);
+      reshapedWidth = Math.round(origWidth * scale);
+      reshapedHeight = Math.round(origHeight * scale);
+    }
+
+    currentEmbeddings = await activeModel.get_image_embeddings({
+      pixel_values: pixelValues,
+    });
+    currentImageId = imageId;
+
+    postMsg({
+      type: 'EMBEDDING_READY',
+      imageId,
+      reshapedWidth,
+      reshapedHeight,
+      inputSize,
+    });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    postMsg({
+      type: 'ERROR',
+      message: `Image encoding failed: ${message}`,
+    });
+  }
+}
+
+async function decodePrompt(
+  imageId: string,
+  points: PromptPoint[],
+  box: PromptBox | null,
+  requestId: number,
+  isHover = false
+) {
+  if (!activeModel || !currentEmbeddings || currentImageId !== imageId) {
+    return;
+  }
+  if (points.length === 0 && !box) {
+    return;
+  }
+
+  try {
+    const scaleX = reshapedWidth / origWidth;
+    const scaleY = reshapedHeight / origHeight;
+
+    const modelInputs: Record<string, Tensor> = {
+      ...currentEmbeddings,
+    };
+
+    if (points.length > 0) {
+      const ptCoords = new Float32Array(points.length * 2);
+      const ptLabels = new BigInt64Array(points.length);
+      for (let i = 0; i < points.length; i++) {
+        ptCoords[i * 2] = points[i].x * scaleX;
+        ptCoords[i * 2 + 1] = points[i].y * scaleY;
+        ptLabels[i] = BigInt(points[i].label);
+      }
+      modelInputs.input_points = new Tensor('float32', ptCoords, [
+        1,
+        1,
+        points.length,
+        2,
+      ]);
+      modelInputs.input_labels = new Tensor('int64', ptLabels, [
+        1,
+        1,
+        points.length,
+      ]);
+    }
+
+    if (box) {
+      const xMin = Math.min(box.x1, box.x2) * scaleX;
+      const yMin = Math.min(box.y1, box.y2) * scaleY;
+      const xMax = Math.max(box.x1, box.x2) * scaleX;
+      const yMax = Math.max(box.y1, box.y2) * scaleY;
+      const boxData = new Float32Array([xMin, yMin, xMax, yMax]);
+      modelInputs.input_boxes = new Tensor('float32', boxData, [1, 1, 4]);
+    }
+
+    const outputs = await activeModel.forward(modelInputs as never);
+    const predMasks: Tensor = outputs.pred_masks;
+    const iouScoresTensor: Tensor = outputs.iou_scores;
+
+    // pred_masks shape is typically [1, 1, 3, 256, 256] or [1, 3, 256, 256]
+    const dims = predMasks.dims;
+    const maskHeight = dims[dims.length - 2] ?? 256;
+    const maskWidth = dims[dims.length - 1] ?? 256;
+    const numMasks = dims[dims.length - 3] ?? 3;
+
+    const rawLogits = predMasks.data as Float32Array;
+    const expectedLen = Math.min(numMasks, 3) * maskHeight * maskWidth;
+    const logitsCopy = new Float32Array(3 * maskHeight * maskWidth);
+    logitsCopy.set(rawLogits.subarray(0, expectedLen));
+
+    const iouData = iouScoresTensor.data as Float32Array;
+    const iouScores: [number, number, number] = [
+      iouData[0] ?? 0,
+      iouData[1] ?? 0,
+      iouData[2] ?? 0,
+    ];
+
+    postMsg(
+      {
+        type: 'MASK_RESULT',
+        imageId,
+        requestId,
+        isHover,
+        logits: logitsCopy,
+        maskWidth,
+        maskHeight,
+        reshapedWidth,
+        reshapedHeight,
+        inputSize,
+        iouScores,
+      },
+      [logitsCopy.buffer]
+    );
+  } catch (err) {
+    // Do not spam errors on hover
+    if (!isHover) {
+      const message = err instanceof Error ? err.message : String(err);
+      postMsg({
+        type: 'ERROR',
+        message: `Mask decoding failed: ${message}`,
+      });
+    }
+  }
+}
+
+self.onmessage = async (event: MessageEvent<WorkerInboundMessage>) => {
+  const msg = event.data;
+  switch (msg.type) {
+    case 'INIT_MODEL':
+      await initModel(msg.config);
+      break;
+    case 'ENCODE_IMAGE':
+      await encodeImage(msg.imageData, msg.imageId);
+      break;
+    case 'DECODE_PROMPT':
+      await decodePrompt(
+        msg.imageId,
+        msg.points,
+        msg.box,
+        msg.requestId,
+        msg.isHover
+      );
+      break;
+  }
+};
