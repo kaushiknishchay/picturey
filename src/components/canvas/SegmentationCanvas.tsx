@@ -4,6 +4,7 @@ import { renderStyledCutout } from '../../engine/compositor';
 import { paintBrushDab } from '../../engine/maskProcessor';
 import { useEditorStore } from '../../store/useEditorStore';
 import type { PromptBox } from '../../types/editor';
+import { isSupportedImageFile } from '../../utils/imageLoader';
 
 export const SegmentationCanvas: React.FC = () => {
   const containerRef = useRef<HTMLDivElement>(null);
@@ -17,6 +18,7 @@ export const SegmentationCanvas: React.FC = () => {
     imageWidth,
     imageHeight,
     embeddingReady,
+    isDecodingFile,
     activeTool,
     pointLabelMode,
     brushSize,
@@ -478,7 +480,7 @@ export const SegmentationCanvas: React.FC = () => {
     e.preventDefault();
     setIsDraggingFile(false);
     const file = e.dataTransfer.files?.[0];
-    if (file && file.type.startsWith('image/')) {
+    if (file && isSupportedImageFile(file)) {
       void loadImageFile(file);
     }
   };
@@ -521,7 +523,7 @@ export const SegmentationCanvas: React.FC = () => {
           <input
             ref={fileInputRef}
             type="file"
-            accept="image/*"
+            accept="image/*,.heic,.heif"
             className="hidden"
             onChange={(e) => {
               const f = e.target.files?.[0];
@@ -540,11 +542,13 @@ export const SegmentationCanvas: React.FC = () => {
               <ImagePlus className="w-7 h-7" />
             </div>
             <h1 className="text-lg font-semibold text-slate-100 mb-1.5">
-              Drop an image to start cutting
+              {isDecodingFile
+                ? 'Decoding image...'
+                : 'Drop an image to start cutting'}
             </h1>
             <p className="text-xs text-slate-400 leading-relaxed mb-4">
-              100% client-side AI segmentation. Your images never leave your
-              device. No size caps, no downscaling, no watermarks.
+              Supports PNG, JPG, WebP, and HEIC/HEIF. 100% client-side AI
+              segmentation — your images never leave your device.
             </p>
             <span className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 text-xs font-semibold text-white transition-colors">
               Select Local Image

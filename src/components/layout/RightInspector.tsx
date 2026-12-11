@@ -2,6 +2,7 @@ import React, { useRef } from 'react';
 import { Pipette, Upload, X } from 'lucide-react';
 import { useEditorStore } from '../../store/useEditorStore';
 import type { BackgroundType, OutlinePosition } from '../../types/editor';
+import { decodeImageFileToBitmap } from '../../utils/imageLoader';
 
 export const RightInspector: React.FC = () => {
   const bgFileRef = useRef<HTMLInputElement>(null);
@@ -27,7 +28,7 @@ export const RightInspector: React.FC = () => {
   ) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    const bitmap = await createImageBitmap(file);
+    const bitmap = await decodeImageFileToBitmap(file);
     const url = URL.createObjectURL(file);
     updateBackground({
       type: 'image',
@@ -354,7 +355,7 @@ export const RightInspector: React.FC = () => {
               <input
                 ref={bgFileRef}
                 type="file"
-                accept="image/*"
+                accept="image/*,.heic,.heif"
                 className="hidden"
                 onChange={handleBgImageUpload}
               />

@@ -34,6 +34,7 @@ import {
   resolveModelConfig,
   saveModelTier,
 } from '../utils/deviceCapabilities';
+import { decodeImageFileToBitmap } from '../utils/imageLoader';
 
 const history = new HistoryManager();
 
@@ -92,6 +93,7 @@ interface EditorState {
   imageWidth: number;
   imageHeight: number;
   embeddingReady: boolean;
+  isDecodingFile: boolean;
 
   // Mode & Tools
   mode: EditorMode;
@@ -371,6 +373,7 @@ export const useEditorStore = create<EditorState>((set, get) => {
     imageWidth: 0,
     imageHeight: 0,
     embeddingReady: false,
+    isDecodingFile: false,
 
     mode: 'extract',
     activeTool: 'smart_click',
@@ -416,7 +419,19 @@ export const useEditorStore = create<EditorState>((set, get) => {
     },
 
     loadImageFile: async (file) => {
-      const bitmap = await createImageBitmap(file);
+      set({ isDecodingFile: true, workerError: null });
+      let bitmap: ImageBitmap;
+      try {
+        bitmap = await decodeImageFileToBitmap(file);
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        set({
+          isDecodingFile: false,
+          workerError: `Failed to decode image (${file.name}): ${message}`,
+        });
+        return;
+      }
+
       const imageId = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
       const width = bitmap.width;
       const height = bitmap.height;
@@ -425,12 +440,16 @@ export const useEditorStore = create<EditorState>((set, get) => {
       canvas.width = width;
       canvas.height = height;
       const ctx = canvas.getContext('2d');
-      if (!ctx) return;
+      if (!ctx) {
+        set({ isDecodingFile: false });
+        return;
+      }
       ctx.drawImage(bitmap, 0, 0);
       const imageData = ctx.getImageData(0, 0, width, height);
 
       history.clear();
       set({
+        isDecodingFile: false,
         imageId,
         fileName: file.name,
         sourceBitmap: bitmap,

@@ -25,6 +25,7 @@ export const TopBar: React.FC = () => {
     sourceBitmap,
     imageWidth,
     imageHeight,
+    isDecodingFile,
     mode,
     canUndo,
     canRedo,
@@ -68,7 +69,7 @@ export const TopBar: React.FC = () => {
         <input
           ref={fileInputRef}
           type="file"
-          accept="image/*"
+          accept="image/*,.heic,.heif"
           className="hidden"
           onChange={handleFileChange}
         />
@@ -156,6 +157,12 @@ export const TopBar: React.FC = () => {
         </div>
 
         {/* Worker Status / Download Progress */}
+        {isDecodingFile && (
+          <div className="flex items-center gap-1.5 text-[11px] sm:text-xs text-amber-300 bg-amber-500/10 border border-amber-500/20 px-2 py-1 rounded-md">
+            <div className="w-2 h-2 rounded-full bg-amber-400 animate-pulse" />
+            <span>Decoding HEIC...</span>
+          </div>
+        )}
         {workerStatus === 'loading_model' && (
           <div className="flex items-center gap-1.5 text-[11px] sm:text-xs text-blue-300 bg-blue-500/10 border border-blue-500/20 px-2 py-1 rounded-md">
             <div className="w-2 h-2 rounded-full bg-blue-400 animate-pulse" />

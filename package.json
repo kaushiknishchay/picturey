@@ -12,6 +12,7 @@
   },
   "dependencies": {
     "@huggingface/transformers": "^3.4.0",
+    "heic2any": "^0.0.4",
     "jszip": "^3.10.1",
     "lucide-react": "^0.475.0",
     "react": "^19.0.0",
