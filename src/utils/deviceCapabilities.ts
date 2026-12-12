@@ -25,19 +25,25 @@ export const MODEL_CATALOG: Record<
 };
 
 export async function detectDeviceCapabilities(): Promise<DeviceCapabilities> {
+  // Firefox's WebGPU backend currently triggers ConvTranspose checkerboard artifacts in onnxruntime-web
+  const isFirefox =
+    typeof navigator !== 'undefined' && /firefox/i.test(navigator.userAgent);
+
   let hasWebGPU = false;
-  try {
-    const gpu = (
-      navigator as Navigator & {
-        gpu?: { requestAdapter: () => Promise<unknown> };
+  if (!isFirefox) {
+    try {
+      const gpu = (
+        navigator as Navigator & {
+          gpu?: { requestAdapter: () => Promise<unknown> };
+        }
+      ).gpu;
+      if (typeof navigator !== 'undefined' && gpu) {
+        const adapter = await gpu.requestAdapter();
+        hasWebGPU = Boolean(adapter);
       }
-    ).gpu;
-    if (typeof navigator !== 'undefined' && gpu) {
-      const adapter = await gpu.requestAdapter();
-      hasWebGPU = Boolean(adapter);
+    } catch {
+      hasWebGPU = false;
     }
-  } catch {
-    hasWebGPU = false;
   }
 
   const nav = navigator as Navigator & { deviceMemory?: number };
