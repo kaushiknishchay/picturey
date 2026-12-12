@@ -9,12 +9,14 @@ import { renderStyledCutout } from '../engine/compositor';
 import { HistoryManager, type HistorySnapshot } from '../engine/historyManager';
 import type {
   ActiveTool,
+  AppError,
   BackgroundSettings,
   CutoutItem,
   DeviceCapabilities,
   DropShadowSettings,
   EdgeRefineSettings,
   EditorMode,
+  ErrorCategory,
   ModelConfig,
   ModelProgress,
   ModelTier,
@@ -78,6 +80,51 @@ let decodeRequestCounter = 0;
 let latestHoverRequestId = 0;
 let latestClickRequestId = 0;
 
+function buildFriendlyError(
+  category: ErrorCategory,
+  rawMessage: string
+): AppError {
+  if (category === 'image_decode') {
+    return {
+      category,
+      title: "Couldn't open that image",
+      message:
+        'This file may be corrupted, incomplete, or in an unsupported variant (such as 10-bit RAW/HEIC). Try exporting it as PNG or JPG, or pick another photo.',
+      technicalDetails: rawMessage,
+    };
+  }
+  if (category === 'model_load') {
+    const isOffline =
+      typeof navigator !== 'undefined' && !navigator.onLine;
+    return {
+      category,
+      title: isOffline
+        ? 'Offline — AI model not cached yet'
+        : "Couldn't load the AI segmentation model",
+      message: isOffline
+        ? 'You appear to be offline and this AI model has not been downloaded yet. Connect to the internet once to cache it, or switch to the Lite model.'
+        : 'The AI model failed to download or initialize on your device. You can retry, switch to the lighter Lite model, or run in compatibility (CPU/WASM) mode.',
+      technicalDetails: rawMessage,
+    };
+  }
+  if (category === 'image_encode') {
+    return {
+      category,
+      title: 'Could not analyze image automatically',
+      message:
+        'Your device ran into a graphics or memory limit while scanning this photo for AI selection. You can retry, switch to the Lite model, or edit manually with the Brush tool.',
+      technicalDetails: rawMessage,
+    };
+  }
+  return {
+    category,
+    title: 'Something went wrong',
+    message:
+      'An unexpected error occurred while processing your image. You can retry or continue editing manually.',
+    technicalDetails: rawMessage,
+  };
+}
+
 interface EditorState {
   // Capabilities & Worker
   capabilities: DeviceCapabilities | null;
@@ -85,7 +132,7 @@ interface EditorState {
   activeModelConfig: ModelConfig | null;
   workerStatus: WorkerStatus;
   modelProgress: ModelProgress | null;
-  workerError: string | null;
+  appError: AppError | null;
 
   // Source Image
   imageId: string | null;
@@ -135,6 +182,11 @@ interface EditorState {
   // Actions
   initApp: () => Promise<void>;
   setModelTier: (tier: ModelTier) => void;
+  clearError: () => void;
+  retryModelLoad: () => void;
+  retryEncodeImage: () => void;
+  switchToWasmFallback: () => void;
+  enableManualBrushMode: () => void;
   loadImageFile: (file: File) => Promise<void>;
   setMode: (mode: EditorMode) => void;
   setActiveTool: (tool: ActiveTool) => void;
@@ -252,7 +304,7 @@ export const useEditorStore = create<EditorState>((set, get) => {
           activeModelConfig: msg.config,
           workerStatus: state.sourceBitmap ? 'encoding' : 'model_ready',
           modelProgress: null,
-          workerError: null,
+          appError: null,
         });
         // If an image is already loaded (e.g. user switched model), re-encode it
         if (state.sourceBitmap && state.imageId) {
@@ -332,7 +384,10 @@ export const useEditorStore = create<EditorState>((set, get) => {
       }
       case 'ERROR':
         set({
-          workerError: msg.message,
+          appError: buildFriendlyError(
+            msg.category ?? 'unknown',
+            msg.message
+          ),
           workerStatus: msg.fatal ? 'error' : 'ready',
         });
         break;
@@ -348,7 +403,7 @@ export const useEditorStore = create<EditorState>((set, get) => {
       requestedTier: tier,
       activeModelConfig: config,
       workerStatus: 'loading_model',
-      workerError: null,
+      appError: null,
       embeddingReady: false,
     });
     createWorker(handleWorkerMessage);
@@ -361,7 +416,7 @@ export const useEditorStore = create<EditorState>((set, get) => {
     activeModelConfig: null,
     workerStatus: 'idle',
     modelProgress: null,
-    workerError: null,
+    appError: null,
 
     imageId: null,
     fileName: '',
@@ -414,8 +469,54 @@ export const useEditorStore = create<EditorState>((set, get) => {
       }
     },
 
+    clearError: () => set({ appError: null }),
+
+    retryModelLoad: () => {
+      const { requestedTier, capabilities } = get();
+      if (capabilities) {
+        launchWorkerWithTier(requestedTier, capabilities);
+      }
+    },
+
+    retryEncodeImage: () => {
+      const { sourceBitmap, imageId } = get();
+      if (!sourceBitmap || !imageId) return;
+      set({ appError: null, workerStatus: 'encoding', embeddingReady: false });
+      void createImageBitmap(sourceBitmap).then((workerBitmap) => {
+        postToWorker(
+          { type: 'ENCODE_IMAGE', bitmap: workerBitmap, imageId },
+          [workerBitmap]
+        );
+      });
+    },
+
+    switchToWasmFallback: () => {
+      const { requestedTier, capabilities } = get();
+      if (!capabilities) return;
+      const wasmCaps: DeviceCapabilities = {
+        ...capabilities,
+        hasWebGPU: false,
+        recommendedDevice: 'wasm',
+      };
+      set({ capabilities: wasmCaps });
+      launchWorkerWithTier(requestedTier, wasmCaps);
+    },
+
+    enableManualBrushMode: () => {
+      const { imageWidth, imageHeight } = get();
+      const len = imageWidth * imageHeight;
+      const emptyMask = len > 0 ? new Uint8ClampedArray(len) : null;
+      set({
+        appError: null,
+        activeTool: 'brush_restore',
+        aiAlpha: emptyMask,
+        finalAlpha: emptyMask,
+        workerStatus: 'ready',
+      });
+    },
+
     loadImageFile: async (file) => {
-      set({ isDecodingFile: true, workerError: null });
+      set({ isDecodingFile: true, appError: null });
       let bitmap: ImageBitmap;
       try {
         bitmap = await decodeImageFileToBitmap(file);
@@ -423,7 +524,7 @@ export const useEditorStore = create<EditorState>((set, get) => {
         const message = err instanceof Error ? err.message : String(err);
         set({
           isDecodingFile: false,
-          workerError: `Failed to decode image (${file.name}): ${message}`,
+          appError: buildFriendlyError('image_decode', message),
         });
         return;
       }

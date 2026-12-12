@@ -21,7 +21,6 @@ export const TopBar: React.FC = () => {
     activeModelConfig,
     workerStatus,
     modelProgress,
-    workerError,
     sourceBitmap,
     imageWidth,
     imageHeight,
@@ -178,14 +177,6 @@ export const TopBar: React.FC = () => {
           <div className="flex items-center gap-1.5 text-[11px] sm:text-xs text-indigo-300 bg-indigo-500/10 border border-indigo-500/20 px-2 py-1 rounded-md">
             <div className="w-2 h-2 rounded-full bg-indigo-400 animate-pulse" />
             <span className="hidden sm:inline">Encoding image...</span>
-          </div>
-        )}
-        {workerError && (
-          <div
-            className="text-xs text-red-300 bg-red-500/10 border border-red-500/30 px-2 py-1 rounded-md max-w-[140px] sm:max-w-[220px] truncate"
-            title={workerError}
-          >
-            {workerError}
           </div>
         )}
       </div>

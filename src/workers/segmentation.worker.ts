@@ -135,6 +135,7 @@ async function initModel(config: ModelConfig) {
     const message = err instanceof Error ? err.message : String(err);
     postMsg({
       type: 'ERROR',
+      category: 'model_load',
       message: `Failed to load AI model (${resolvedConfig.modelId}): ${message}`,
       fatal: true,
     });
@@ -144,7 +145,11 @@ async function initModel(config: ModelConfig) {
 async function encodeImage(bitmap: ImageBitmap, imageId: string) {
   if (!activeModel || !activeProcessor) {
     bitmap.close();
-    postMsg({ type: 'ERROR', message: 'Model not loaded yet.' });
+    postMsg({
+      type: 'ERROR',
+      category: 'model_load',
+      message: 'AI model is not ready yet.',
+    });
     return;
   }
 
@@ -152,21 +157,32 @@ async function encodeImage(bitmap: ImageBitmap, imageId: string) {
     origWidth = bitmap.width;
     origHeight = bitmap.height;
 
-    const offscreen = new OffscreenCanvas(origWidth, origHeight);
+    // Cap encoder input to 2048px max dimension to prevent OOM/WebGPU texture errors
+    // on high-megapixel photos. Native dimensions are preserved for mask upsampling & export.
+    const maxEncoderDim = 2048;
+    const encScale = Math.min(1, maxEncoderDim / Math.max(origWidth, origHeight));
+    const encW = Math.max(1, Math.round(origWidth * encScale));
+    const encH = Math.max(1, Math.round(origHeight * encScale));
+
+    const offscreen = new OffscreenCanvas(encW, encH);
     const ctx = offscreen.getContext('2d');
     if (!ctx) {
       bitmap.close();
-      postMsg({ type: 'ERROR', message: 'OffscreenCanvas 2D context unavailable.' });
+      postMsg({
+        type: 'ERROR',
+        category: 'image_encode',
+        message: 'OffscreenCanvas 2D context unavailable.',
+      });
       return;
     }
-    ctx.drawImage(bitmap, 0, 0);
+    ctx.drawImage(bitmap, 0, 0, encW, encH);
     bitmap.close();
-    const imageData = ctx.getImageData(0, 0, origWidth, origHeight);
+    const imageData = ctx.getImageData(0, 0, encW, encH);
 
     const rawImage = new RawImage(
       new Uint8ClampedArray(imageData.data),
-      origWidth,
-      origHeight,
+      encW,
+      encH,
       4
     ).rgb();
 
@@ -203,6 +219,7 @@ async function encodeImage(bitmap: ImageBitmap, imageId: string) {
     const message = err instanceof Error ? err.message : String(err);
     postMsg({
       type: 'ERROR',
+      category: 'image_encode',
       message: `Image encoding failed: ${message}`,
     });
   }

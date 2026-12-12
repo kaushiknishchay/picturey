@@ -27,6 +27,20 @@ export type WorkerStatus =
   | 'decoding'
   | 'error';
 
+export type ErrorCategory =
+  | 'model_load'
+  | 'image_decode'
+  | 'image_encode'
+  | 'mask_decode'
+  | 'unknown';
+
+export interface AppError {
+  category: ErrorCategory;
+  title: string;
+  message: string;
+  technicalDetails?: string;
+}
+
 export interface ModelProgress {
   status: string;
   file?: string;
@@ -227,5 +241,6 @@ export type WorkerOutboundMessage =
   | {
       type: 'ERROR';
       message: string;
+      category?: ErrorCategory;
       fatal?: boolean;
     };
