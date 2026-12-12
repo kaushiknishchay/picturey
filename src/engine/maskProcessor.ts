@@ -341,3 +341,49 @@ export function computeMaskBoundingBox(
     height: maxY - minY + 1,
   };
 }
+
+/**
+ * Bilinearly upscales a working-resolution manualDelta Int16Array to native resolution.
+ */
+export function upscaleManualDelta(
+  src: Int16Array,
+  srcW: number,
+  srcH: number,
+  dstW: number,
+  dstH: number
+): Int16Array {
+  if (srcW === dstW && srcH === dstH) return src;
+  const dst = new Int16Array(dstW * dstH);
+  const scaleX = srcW / dstW;
+  const scaleY = srcH / dstH;
+  const maxX = srcW - 1;
+  const maxY = srcH - 1;
+
+  for (let y = 0; y < dstH; y++) {
+    const sy = Math.min(maxY, Math.max(0, (y + 0.5) * scaleY - 0.5));
+    const y0 = Math.floor(sy);
+    const y1 = Math.min(maxY, y0 + 1);
+    const fy = sy - y0;
+    const row0 = y0 * srcW;
+    const row1 = y1 * srcW;
+    const outRow = y * dstW;
+
+    for (let x = 0; x < dstW; x++) {
+      const sx = Math.min(maxX, Math.max(0, (x + 0.5) * scaleX - 0.5));
+      const x0 = Math.floor(sx);
+      const x1 = Math.min(maxX, x0 + 1);
+      const fx = sx - x0;
+
+      const v00 = src[row0 + x0];
+      const v10 = src[row0 + x1];
+      const v01 = src[row1 + x0];
+      const v11 = src[row1 + x1];
+
+      const top = v00 + (v10 - v00) * fx;
+      const bot = v01 + (v11 - v01) * fx;
+      dst[outRow + x] = Math.round(top + (bot - top) * fy);
+    }
+  }
+
+  return dst;
+}

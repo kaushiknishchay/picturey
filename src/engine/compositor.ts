@@ -30,6 +30,37 @@ function createCanvas(width: number, height: number): HTMLCanvasElement {
 }
 
 /**
+ * Scales pixel-based style parameters (outline width, shadow offset/blur, edge refine, bg blur)
+ * from working proxy resolution to native export resolution.
+ */
+export function scaleStyleSettings(
+  style: StyleSettings,
+  scale: number
+): StyleSettings {
+  if (Math.abs(scale - 1) < 0.01) return style;
+  return {
+    edgeRefine: {
+      expandContract: Math.round(style.edgeRefine.expandContract * scale),
+      feather: Math.round(style.edgeRefine.feather * scale),
+    },
+    outline: {
+      ...style.outline,
+      width: Math.max(1, Math.round(style.outline.width * scale)),
+    },
+    background: {
+      ...style.background,
+      blurRadius: Math.round(style.background.blurRadius * scale),
+    },
+    shadow: {
+      ...style.shadow,
+      offsetX: Math.round(style.shadow.offsetX * scale),
+      offsetY: Math.round(style.shadow.offsetY * scale),
+      blur: Math.round(style.shadow.blur * scale),
+    },
+  };
+}
+
+/**
  * Creates a full-res canvas containing ONLY the masked subject (no outline/shadow/bg).
  */
 export function buildSubjectCanvas(

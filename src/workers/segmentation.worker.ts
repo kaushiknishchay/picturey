@@ -16,6 +16,10 @@ import type {
 
 // Always fetch from Hugging Face Hub and let the browser Cache API / Service Worker cache it
 env.allowLocalModels = false;
+// Silence benign ONNX Runtime constant-folding warnings in console
+if (env.backends?.onnx) {
+  (env.backends.onnx as { logLevel?: string }).logLevel = 'error';
+}
 
 let activeModel: SamModel | Sam2Model | null = null;
 let activeProcessor: Awaited<ReturnType<typeof AutoProcessor.from_pretrained>> | null =

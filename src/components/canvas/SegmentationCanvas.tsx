@@ -14,9 +14,9 @@ export const SegmentationCanvas: React.FC = () => {
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const {
-    sourceBitmap,
-    imageWidth,
-    imageHeight,
+    workBitmap,
+    workWidth,
+    workHeight,
     embeddingReady,
     isDecodingFile,
     activeTool,
@@ -77,21 +77,21 @@ export const SegmentationCanvas: React.FC = () => {
   // Fit image to viewport on new image load
   const fitToViewport = useCallback(() => {
     const container = containerRef.current;
-    if (!container || imageWidth === 0 || imageHeight === 0) return;
+    if (!container || workWidth === 0 || workHeight === 0) return;
     const rect = container.getBoundingClientRect();
     const pad = 48;
     const scale = Math.min(
-      (rect.width - pad) / imageWidth,
-      (rect.height - pad) / imageHeight,
+      (rect.width - pad) / workWidth,
+      (rect.height - pad) / workHeight,
       1
     );
     const safeScale = Math.max(0.05, scale);
     setZoom(safeScale);
     setPan({
-      x: (rect.width - imageWidth * safeScale) / 2,
-      y: (rect.height - imageHeight * safeScale) / 2,
+      x: (rect.width - workWidth * safeScale) / 2,
+      y: (rect.height - workHeight * safeScale) / 2,
     });
-  }, [imageWidth, imageHeight]);
+  }, [workWidth, workHeight]);
 
   useEffect(() => {
     fitToViewport();
@@ -124,33 +124,33 @@ export const SegmentationCanvas: React.FC = () => {
 
   // Re-render styled cutout offscreen canvas when mask or style changes
   useEffect(() => {
-    if (!sourceBitmap || !finalAlpha || imageWidth === 0 || imageHeight === 0) {
+    if (!workBitmap || !finalAlpha || workWidth === 0 || workHeight === 0) {
       styledCanvasRef.current = null;
       return;
     }
     styledCanvasRef.current = renderStyledCutout(
-      sourceBitmap,
+      workBitmap,
       finalAlpha,
-      imageWidth,
-      imageHeight,
+      workWidth,
+      workHeight,
       style
     );
-  }, [sourceBitmap, finalAlpha, maskVersion, style, imageWidth, imageHeight]);
+  }, [workBitmap, finalAlpha, maskVersion, style, workWidth, workHeight]);
 
   // Re-render hover overlay offscreen canvas when hoverAlpha updates
   useEffect(() => {
-    if (!hoverAlpha || imageWidth === 0 || imageHeight === 0) {
+    if (!hoverAlpha || workWidth === 0 || workHeight === 0) {
       hoverOverlayCanvasRef.current = null;
       return;
     }
     const c = document.createElement('canvas');
-    c.width = imageWidth;
-    c.height = imageHeight;
+    c.width = workWidth;
+    c.height = workHeight;
     const ctx = c.getContext('2d');
     if (!ctx) return;
-    const imgData = ctx.createImageData(imageWidth, imageHeight);
+    const imgData = ctx.createImageData(workWidth, workHeight);
     const data = imgData.data;
-    const len = imageWidth * imageHeight;
+    const len = workWidth * workHeight;
     for (let i = 0; i < len; i++) {
       const a = hoverAlpha[i];
       if (a > 20) {
@@ -163,38 +163,38 @@ export const SegmentationCanvas: React.FC = () => {
     }
     ctx.putImageData(imgData, 0, 0);
     hoverOverlayCanvasRef.current = c;
-  }, [hoverAlpha, imageWidth, imageHeight]);
+  }, [hoverAlpha, workWidth, workHeight]);
 
   // Paint the display canvas
   useEffect(() => {
     const canvas = displayCanvasRef.current;
-    if (!canvas || !sourceBitmap) return;
-    canvas.width = imageWidth;
-    canvas.height = imageHeight;
+    if (!canvas || !workBitmap) return;
+    canvas.width = workWidth;
+    canvas.height = workHeight;
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
-    ctx.clearRect(0, 0, imageWidth, imageHeight);
+    ctx.clearRect(0, 0, workWidth, workHeight);
 
     if (!showOriginal && styledCanvasRef.current) {
       if (viewMode === 'overlay' && style.background.type === 'transparent') {
         // Dimmed original photo behind full-brightness cutout so user can see unselected parts
         ctx.save();
         ctx.globalAlpha = 0.32;
-        ctx.drawImage(sourceBitmap, 0, 0);
+        ctx.drawImage(workBitmap, 0, 0);
         ctx.restore();
       }
       ctx.drawImage(styledCanvasRef.current, 0, 0);
     } else {
-      ctx.drawImage(sourceBitmap, 0, 0);
+      ctx.drawImage(workBitmap, 0, 0);
       if (!showOriginal && hoverOverlayCanvasRef.current) {
         ctx.drawImage(hoverOverlayCanvasRef.current, 0, 0);
       }
     }
   }, [
-    sourceBitmap,
-    imageWidth,
-    imageHeight,
+    workBitmap,
+    workWidth,
+    workHeight,
     showOriginal,
     viewMode,
     finalAlpha,
@@ -213,15 +213,15 @@ export const SegmentationCanvas: React.FC = () => {
   };
 
   const sampleColorAt = (ix: number, iy: number): string | null => {
-    if (!sourceBitmap) return null;
-    const x = Math.min(imageWidth - 1, Math.max(0, Math.floor(ix)));
-    const y = Math.min(imageHeight - 1, Math.max(0, Math.floor(iy)));
+    if (!workBitmap) return null;
+    const x = Math.min(workWidth - 1, Math.max(0, Math.floor(ix)));
+    const y = Math.min(workHeight - 1, Math.max(0, Math.floor(iy)));
     const c = document.createElement('canvas');
     c.width = 1;
     c.height = 1;
     const ctx = c.getContext('2d');
     if (!ctx) return null;
-    ctx.drawImage(sourceBitmap, x, y, 1, 1, 0, 0, 1, 1);
+    ctx.drawImage(workBitmap, x, y, 1, 1, 0, 0, 1, 1);
     const [r, g, b] = ctx.getImageData(0, 0, 1, 1).data;
     return (
       '#' +
@@ -230,7 +230,7 @@ export const SegmentationCanvas: React.FC = () => {
   };
 
   const handleWheel = (e: React.WheelEvent) => {
-    if (!sourceBitmap) return;
+    if (!workBitmap) return;
     e.preventDefault();
     const rect = containerRef.current?.getBoundingClientRect();
     if (!rect) return;
@@ -251,7 +251,7 @@ export const SegmentationCanvas: React.FC = () => {
   };
 
   const handlePointerDown = (e: React.PointerEvent) => {
-    if (!sourceBitmap) return;
+    if (!workBitmap) return;
     (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
     activePointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
 
@@ -285,7 +285,7 @@ export const SegmentationCanvas: React.FC = () => {
 
     const pt = screenToImage(e.clientX, e.clientY);
     const inside =
-      pt.x >= 0 && pt.x <= imageWidth && pt.y >= 0 && pt.y <= imageHeight;
+      pt.x >= 0 && pt.x <= workWidth && pt.y >= 0 && pt.y <= workHeight;
 
     // Eyedropper mode
     if (eyedropperTarget && inside) {
@@ -324,12 +324,12 @@ export const SegmentationCanvas: React.FC = () => {
       isBrushingRef.current = true;
       const delta = manualDelta
         ? new Int16Array(manualDelta)
-        : new Int16Array(imageWidth * imageHeight);
+        : new Int16Array(workWidth * workHeight);
       paintBrushDab(
         delta,
         aiAlpha,
-        imageWidth,
-        imageHeight,
+        workWidth,
+        workHeight,
         pt.x,
         pt.y,
         brushSize,
@@ -343,7 +343,7 @@ export const SegmentationCanvas: React.FC = () => {
   };
 
   const handlePointerMove = (e: React.PointerEvent) => {
-    if (!sourceBitmap) return;
+    if (!workBitmap) return;
 
     if (activePointersRef.current.has(e.pointerId)) {
       activePointersRef.current.set(e.pointerId, {
@@ -418,8 +418,8 @@ export const SegmentationCanvas: React.FC = () => {
         paintBrushDab(
           delta,
           aiAlpha,
-          imageWidth,
-          imageHeight,
+          workWidth,
+          workHeight,
           ix,
           iy,
           brushSize,
@@ -440,9 +440,9 @@ export const SegmentationCanvas: React.FC = () => {
       promptPoints.length === 0 &&
       !promptBox &&
       pt.x >= 0 &&
-      pt.x <= imageWidth &&
+      pt.x <= workWidth &&
       pt.y >= 0 &&
-      pt.y <= imageHeight
+      pt.y <= workHeight
     ) {
       if (hoverTimerRef.current) window.clearTimeout(hoverTimerRef.current);
       hoverTimerRef.current = window.setTimeout(() => {
@@ -465,10 +465,10 @@ export const SegmentationCanvas: React.FC = () => {
       isDrawingBoxRef.current = false;
       const pt = screenToImage(e.clientX, e.clientY);
       const box = {
-        x1: Math.max(0, Math.min(imageWidth, boxStartRef.current.x)),
-        y1: Math.max(0, Math.min(imageHeight, boxStartRef.current.y)),
-        x2: Math.max(0, Math.min(imageWidth, pt.x)),
-        y2: Math.max(0, Math.min(imageHeight, pt.y)),
+        x1: Math.max(0, Math.min(workWidth, boxStartRef.current.x)),
+        y1: Math.max(0, Math.min(workHeight, boxStartRef.current.y)),
+        x2: Math.max(0, Math.min(workWidth, pt.x)),
+        y2: Math.max(0, Math.min(workHeight, pt.y)),
       };
       setDragBox(null);
       if (
@@ -523,11 +523,11 @@ export const SegmentationCanvas: React.FC = () => {
       onDragLeave={() => setIsDraggingFile(false)}
       onDrop={handleDrop}
       className={`relative flex-1 h-full overflow-hidden checkerboard-bg touch-none ${
-        sourceBitmap ? cursorClass : ''
+        workBitmap ? cursorClass : ''
       }`}
     >
       {/* Empty Landing Dropzone */}
-      {!sourceBitmap && (
+      {!workBitmap && (
         <div className="absolute inset-0 flex items-center justify-center p-6">
           <input
             ref={fileInputRef}
@@ -567,20 +567,20 @@ export const SegmentationCanvas: React.FC = () => {
       )}
 
       {/* Transformed Image & Overlays */}
-      {sourceBitmap && (
+      {workBitmap && (
         <div
           style={{
             transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
             transformOrigin: '0 0',
-            width: imageWidth,
-            height: imageHeight,
+            width: workWidth,
+            height: workHeight,
           }}
           className="absolute top-0 left-0 pointer-events-none"
         >
           <canvas
             ref={displayCanvasRef}
             className="block shadow-2xl"
-            style={{ width: imageWidth, height: imageHeight }}
+            style={{ width: workWidth, height: workHeight }}
           />
 
           {/* Box Prompt Overlay */}
@@ -644,7 +644,7 @@ export const SegmentationCanvas: React.FC = () => {
       )}
 
       {/* Touch-friendly Include (+) / Exclude (-) Toggle for Smart Click */}
-      {sourceBitmap && activeTool === 'smart_click' && !eyedropperTarget && (
+      {workBitmap && activeTool === 'smart_click' && !eyedropperTarget && (
         <div
           onPointerDown={(e) => e.stopPropagation()}
           className="absolute top-3 left-1/2 -translate-x-1/2 z-10 flex items-center bg-slate-900/90 border border-slate-700 rounded-full p-0.5 shadow-lg text-xs"
@@ -673,7 +673,7 @@ export const SegmentationCanvas: React.FC = () => {
       )}
 
       {/* Floating Bottom-Right Viewport Controls */}
-      {sourceBitmap && (
+      {workBitmap && (
         <div
           onPointerDown={(e) => e.stopPropagation()}
           className="absolute bottom-3 right-3 flex items-center gap-1 bg-slate-900/90 border border-slate-700 rounded-lg px-2 py-1 text-xs text-slate-300 shadow-lg"

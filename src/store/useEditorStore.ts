@@ -3,9 +3,13 @@ import {
   composeFinalAlpha,
   computeMaskBoundingBox,
   selectWholeObjectMaskIndex,
+  upscaleManualDelta,
   upsampleSamLogitsToNative,
 } from '../engine/maskProcessor';
-import { renderStyledCutout } from '../engine/compositor';
+import {
+  renderStyledCutout,
+  scaleStyleSettings,
+} from '../engine/compositor';
 import { HistoryManager, type HistorySnapshot } from '../engine/historyManager';
 import type {
   ActiveTool,
@@ -40,6 +44,7 @@ import {
 import { decodeImageFileToBitmap } from '../utils/imageLoader';
 
 const history = new HistoryManager();
+const MAX_WORK_DIM = 1440;
 
 export const DEFAULT_STYLE: StyleSettings = {
   edgeRefine: {
@@ -134,12 +139,15 @@ interface EditorState {
   modelProgress: ModelProgress | null;
   appError: AppError | null;
 
-  // Source Image
+  // Source Image (native + fast working proxy)
   imageId: string | null;
   fileName: string;
   sourceBitmap: ImageBitmap | null;
+  workBitmap: ImageBitmap | null;
   imageWidth: number;
   imageHeight: number;
+  workWidth: number;
+  workHeight: number;
   embeddingReady: boolean;
   isDecodingFile: boolean;
 
@@ -217,7 +225,11 @@ interface EditorState {
   updateBackground: (patch: Partial<BackgroundSettings>) => void;
   updateShadow: (patch: Partial<DropShadowSettings>) => void;
 
-  // Cutouts
+  // Cutouts & Export
+  getNativeExportData: () => {
+    alpha: Uint8ClampedArray;
+    style: StyleSettings;
+  } | null;
   saveCurrentCutoutToTray: () => Promise<void>;
   loadCutoutForEdit: (id: string) => void;
   removeCutout: (id: string) => void;
@@ -265,17 +277,17 @@ function postToWorker(msg: WorkerInboundMessage, transfer?: Transferable[]) {
 function recomputeFinalAlpha(state: {
   aiAlpha: Uint8ClampedArray | null;
   manualDelta: Int16Array | null;
-  imageWidth: number;
-  imageHeight: number;
+  workWidth: number;
+  workHeight: number;
   style: StyleSettings;
 }): Uint8ClampedArray | null {
   if (!state.aiAlpha && !state.manualDelta) return null;
-  if (state.imageWidth === 0 || state.imageHeight === 0) return null;
+  if (state.workWidth === 0 || state.workHeight === 0) return null;
   return composeFinalAlpha(
     state.aiAlpha,
     state.manualDelta,
-    state.imageWidth,
-    state.imageHeight,
+    state.workWidth,
+    state.workHeight,
     state.style.edgeRefine.expandContract,
     state.style.edgeRefine.feather
   );
@@ -307,9 +319,9 @@ export const useEditorStore = create<EditorState>((set, get) => {
           appError: null,
         });
         // If an image is already loaded (e.g. user switched model), re-encode it
-        if (state.sourceBitmap && state.imageId) {
+        if (state.workBitmap && state.imageId) {
           const imgId = state.imageId;
-          void createImageBitmap(state.sourceBitmap).then((workerBitmap) => {
+          void createImageBitmap(state.workBitmap).then((workerBitmap) => {
             postToWorker(
               {
                 type: 'ENCODE_IMAGE',
@@ -346,8 +358,8 @@ export const useEditorStore = create<EditorState>((set, get) => {
           const hoverMask = upsampleSamLogitsToNative(
             raw,
             bestIdx,
-            state.imageWidth,
-            state.imageHeight
+            state.workWidth,
+            state.workHeight
           );
           set({ hoverAlpha: hoverMask });
         } else {
@@ -360,14 +372,14 @@ export const useEditorStore = create<EditorState>((set, get) => {
           const aiAlpha = upsampleSamLogitsToNative(
             raw,
             gran,
-            state.imageWidth,
-            state.imageHeight
+            state.workWidth,
+            state.workHeight
           );
           const finalAlpha = recomputeFinalAlpha({
             aiAlpha,
             manualDelta: state.manualDelta,
-            imageWidth: state.imageWidth,
-            imageHeight: state.imageHeight,
+            workWidth: state.workWidth,
+            workHeight: state.workHeight,
             style: state.style,
           });
           set((prev) => ({
@@ -421,8 +433,11 @@ export const useEditorStore = create<EditorState>((set, get) => {
     imageId: null,
     fileName: '',
     sourceBitmap: null,
+    workBitmap: null,
     imageWidth: 0,
     imageHeight: 0,
+    workWidth: 0,
+    workHeight: 0,
     embeddingReady: false,
     isDecodingFile: false,
 
@@ -479,10 +494,10 @@ export const useEditorStore = create<EditorState>((set, get) => {
     },
 
     retryEncodeImage: () => {
-      const { sourceBitmap, imageId } = get();
-      if (!sourceBitmap || !imageId) return;
+      const { workBitmap, imageId } = get();
+      if (!workBitmap || !imageId) return;
       set({ appError: null, workerStatus: 'encoding', embeddingReady: false });
-      void createImageBitmap(sourceBitmap).then((workerBitmap) => {
+      void createImageBitmap(workBitmap).then((workerBitmap) => {
         postToWorker(
           { type: 'ENCODE_IMAGE', bitmap: workerBitmap, imageId },
           [workerBitmap]
@@ -503,8 +518,8 @@ export const useEditorStore = create<EditorState>((set, get) => {
     },
 
     enableManualBrushMode: () => {
-      const { imageWidth, imageHeight } = get();
-      const len = imageWidth * imageHeight;
+      const { workWidth, workHeight } = get();
+      const len = workWidth * workHeight;
       const emptyMask = len > 0 ? new Uint8ClampedArray(len) : null;
       set({
         appError: null,
@@ -532,6 +547,17 @@ export const useEditorStore = create<EditorState>((set, get) => {
       const imageId = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
       const width = bitmap.width;
       const height = bitmap.height;
+      const workScale = Math.min(1, MAX_WORK_DIM / Math.max(width, height));
+      const workW = Math.max(1, Math.round(width * workScale));
+      const workH = Math.max(1, Math.round(height * workScale));
+      const workBitmap =
+        workScale < 1
+          ? await createImageBitmap(bitmap, {
+              resizeWidth: workW,
+              resizeHeight: workH,
+              resizeQuality: 'high',
+            })
+          : bitmap;
 
       history.clear();
       set({
@@ -539,8 +565,11 @@ export const useEditorStore = create<EditorState>((set, get) => {
         imageId,
         fileName: file.name,
         sourceBitmap: bitmap,
+        workBitmap,
         imageWidth: width,
         imageHeight: height,
+        workWidth: workW,
+        workHeight: workH,
         embeddingReady: false,
         workerStatus:
           get().workerStatus === 'loading_model' ? 'loading_model' : 'encoding',
@@ -557,7 +586,7 @@ export const useEditorStore = create<EditorState>((set, get) => {
       });
 
       if (get().workerStatus !== 'loading_model') {
-        const workerBitmap = await createImageBitmap(bitmap);
+        const workerBitmap = await createImageBitmap(workBitmap);
         postToWorker(
           { type: 'ENCODE_IMAGE', bitmap: workerBitmap, imageId },
           [workerBitmap]
@@ -677,14 +706,14 @@ export const useEditorStore = create<EditorState>((set, get) => {
       const aiAlpha = upsampleSamLogitsToNative(
         state.rawMasks,
         granularity,
-        state.imageWidth,
-        state.imageHeight
+        state.workWidth,
+        state.workHeight
       );
       const finalAlpha = recomputeFinalAlpha({
         aiAlpha,
         manualDelta: state.manualDelta,
-        imageWidth: state.imageWidth,
-        imageHeight: state.imageHeight,
+        workWidth: state.workWidth,
+        workHeight: state.workHeight,
         style: state.style,
       });
       set((prev) => ({
@@ -702,8 +731,8 @@ export const useEditorStore = create<EditorState>((set, get) => {
       const finalAlpha = recomputeFinalAlpha({
         aiAlpha: state.aiAlpha,
         manualDelta: delta,
-        imageWidth: state.imageWidth,
-        imageHeight: state.imageHeight,
+        workWidth: state.workWidth,
+        workHeight: state.workHeight,
         style: state.style,
       });
       set((prev) => ({
@@ -720,8 +749,8 @@ export const useEditorStore = create<EditorState>((set, get) => {
       const finalAlpha = recomputeFinalAlpha({
         aiAlpha: state.aiAlpha,
         manualDelta: null,
-        imageWidth: state.imageWidth,
-        imageHeight: state.imageHeight,
+        workWidth: state.workWidth,
+        workHeight: state.workHeight,
         style: state.style,
       });
       set((prev) => ({
@@ -765,8 +794,8 @@ export const useEditorStore = create<EditorState>((set, get) => {
       const finalAlpha = recomputeFinalAlpha({
         aiAlpha: restored.aiAlpha,
         manualDelta: restored.manualDelta,
-        imageWidth: state.imageWidth,
-        imageHeight: state.imageHeight,
+        workWidth: state.workWidth,
+        workHeight: state.workHeight,
         style: state.style,
       });
       set((prev) => ({
@@ -785,8 +814,8 @@ export const useEditorStore = create<EditorState>((set, get) => {
       const finalAlpha = recomputeFinalAlpha({
         aiAlpha: restored.aiAlpha,
         manualDelta: restored.manualDelta,
-        imageWidth: state.imageWidth,
-        imageHeight: state.imageHeight,
+        workWidth: state.workWidth,
+        workHeight: state.workHeight,
         style: state.style,
       });
       set((prev) => ({
@@ -807,8 +836,8 @@ export const useEditorStore = create<EditorState>((set, get) => {
       const finalAlpha = recomputeFinalAlpha({
         aiAlpha: state.aiAlpha,
         manualDelta: state.manualDelta,
-        imageWidth: state.imageWidth,
-        imageHeight: state.imageHeight,
+        workWidth: state.workWidth,
+        workHeight: state.workHeight,
         style: nextStyle,
       });
       set((prev) => ({
@@ -842,12 +871,75 @@ export const useEditorStore = create<EditorState>((set, get) => {
         },
       })),
 
+    getNativeExportData: () => {
+      const state = get();
+      if (!state.sourceBitmap || !state.finalAlpha) return null;
+
+      const {
+        imageWidth,
+        imageHeight,
+        workWidth,
+        workHeight,
+        rawMasks,
+        granularity,
+        aiAlpha,
+        manualDelta,
+        finalAlpha,
+        style,
+      } = state;
+
+      // Fast path if working resolution === native resolution
+      if (workWidth === imageWidth && workHeight === imageHeight) {
+        return { alpha: finalAlpha, style };
+      }
+
+      const exportScale = imageWidth / workWidth;
+      const scaledStyle = scaleStyleSettings(style, exportScale);
+
+      const nativeAiAlpha = rawMasks
+        ? upsampleSamLogitsToNative(rawMasks, granularity, imageWidth, imageHeight)
+        : aiAlpha
+          ? new Uint8ClampedArray(
+              upscaleManualDelta(
+                Int16Array.from(aiAlpha),
+                workWidth,
+                workHeight,
+                imageWidth,
+                imageHeight
+              )
+            )
+          : null;
+
+      const nativeManualDelta = manualDelta
+        ? upscaleManualDelta(
+            manualDelta,
+            workWidth,
+            workHeight,
+            imageWidth,
+            imageHeight
+          )
+        : null;
+
+      const nativeAlpha = composeFinalAlpha(
+        nativeAiAlpha,
+        nativeManualDelta,
+        imageWidth,
+        imageHeight,
+        scaledStyle.edgeRefine.expandContract,
+        scaledStyle.edgeRefine.feather
+      );
+
+      return { alpha: nativeAlpha, style: scaledStyle };
+    },
+
     saveCurrentCutoutToTray: async () => {
       const state = get();
-      if (!state.sourceBitmap || !state.finalAlpha) return;
+      const exportData = state.getNativeExportData();
+      if (!state.sourceBitmap || !exportData) return;
 
+      const { alpha: nativeAlpha, style: nativeStyle } = exportData;
       const bbox = computeMaskBoundingBox(
-        state.finalAlpha,
+        nativeAlpha,
         state.imageWidth,
         state.imageHeight
       );
@@ -867,14 +959,14 @@ export const useEditorStore = create<EditorState>((set, get) => {
       for (let y = 0; y < bbox.height; y++) {
         const srcStart = (bbox.y + y) * state.imageWidth + bbox.x;
         croppedAlpha.set(
-          state.finalAlpha.subarray(srcStart, srcStart + bbox.width),
+          nativeAlpha.subarray(srcStart, srcStart + bbox.width),
           y * bbox.width
         );
       }
 
       // Generate small thumbnail URL for tray
       const previewStyle: StyleSettings = {
-        ...state.style,
+        ...nativeStyle,
         background: { ...DEFAULT_STYLE.background, type: 'transparent' },
       };
       const fullCutoutCanvas = renderStyledCutout(
@@ -914,9 +1006,9 @@ export const useEditorStore = create<EditorState>((set, get) => {
         alphaMask: croppedAlpha,
         thumbnailUrl,
         style: structuredClone({
-          ...state.style,
+          ...nativeStyle,
           background: {
-            ...state.style.background,
+            ...nativeStyle.background,
             customImageBitmap: null,
           },
         }),
@@ -945,21 +1037,33 @@ export const useEditorStore = create<EditorState>((set, get) => {
     loadCutoutForEdit: (id) => {
       const state = get();
       const item = state.cutouts.find((c) => c.id === id);
-      if (!item || !state.sourceBitmap) return;
+      if (!item || !state.workBitmap) return;
 
-      // Reconstruct full-canvas alpha from item's cropped alpha
-      const fullAlpha = new Uint8ClampedArray(
+      // Reconstruct full-canvas alpha from item's cropped alpha, then downscale to working res
+      const fullNativeAlpha = new Int16Array(
         state.imageWidth * state.imageHeight
       );
       for (let y = 0; y < item.bbox.height; y++) {
         const dstStart = (item.bbox.y + y) * state.imageWidth + item.bbox.x;
-        fullAlpha.set(
-          item.alphaMask.subarray(
-            y * item.bbox.width,
-            (y + 1) * item.bbox.width
-          ),
-          dstStart
+        const row = item.alphaMask.subarray(
+          y * item.bbox.width,
+          (y + 1) * item.bbox.width
         );
+        for (let x = 0; x < item.bbox.width; x++) {
+          fullNativeAlpha[dstStart + x] = row[x];
+        }
+      }
+
+      const workAlphaInt = upscaleManualDelta(
+        fullNativeAlpha,
+        state.imageWidth,
+        state.imageHeight,
+        state.workWidth,
+        state.workHeight
+      );
+      const workAlpha = new Uint8ClampedArray(workAlphaInt.length);
+      for (let i = 0; i < workAlphaInt.length; i++) {
+        workAlpha[i] = Math.max(0, Math.min(255, workAlphaInt[i]));
       }
 
       history.clear();
@@ -968,9 +1072,9 @@ export const useEditorStore = create<EditorState>((set, get) => {
         promptPoints: item.sourcePromptPoints.map((p) => ({ ...p })),
         promptBox: item.sourcePromptBox ? { ...item.sourcePromptBox } : null,
         granularity: item.sourceGranularity,
-        aiAlpha: fullAlpha,
+        aiAlpha: workAlpha,
         manualDelta: null,
-        finalAlpha: fullAlpha,
+        finalAlpha: workAlpha,
         style: {
           ...item.style,
           background: state.style.background,

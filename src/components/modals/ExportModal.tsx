@@ -30,11 +30,13 @@ export const ExportModal: React.FC = () => {
     sourceBitmap,
     imageWidth,
     imageHeight,
+    workWidth,
     finalAlpha,
     style,
     cutouts,
     sceneAspect,
     sceneLayers,
+    getNativeExportData,
   } = useEditorStore();
 
   const [format, setFormat] = useState<ExportFormat>('png');
@@ -46,18 +48,23 @@ export const ExportModal: React.FC = () => {
   const [copied, setCopied] = useState(false);
   const [busy, setBusy] = useState(false);
 
+  const nativeExport = useMemo(() => {
+    if (!exportModalOpen || mode !== 'extract') return null;
+    return getNativeExportData();
+  }, [exportModalOpen, mode, getNativeExportData, finalAlpha, style, workWidth]);
+
   const cropBox = useMemo(() => {
-    if (mode === 'compose' || bounds === 'original' || !finalAlpha) {
+    if (mode === 'compose' || bounds === 'original' || !nativeExport) {
       return null;
     }
     return computeStyledBoundingBox(
-      finalAlpha,
+      nativeExport.alpha,
       imageWidth,
       imageHeight,
-      style,
+      nativeExport.style,
       trimPadding
     );
-  }, [mode, bounds, finalAlpha, imageWidth, imageHeight, style, trimPadding]);
+  }, [mode, bounds, nativeExport, imageWidth, imageHeight, trimPadding]);
 
   const outputDimensions = useMemo(() => {
     if (mode === 'compose') {
@@ -84,13 +91,13 @@ export const ExportModal: React.FC = () => {
         cutouts
       );
     } else {
-      if (!sourceBitmap || !finalAlpha) return null;
+      if (!sourceBitmap || !nativeExport) return null;
       canvas = renderStyledCutout(
         sourceBitmap,
-        finalAlpha,
+        nativeExport.alpha,
         imageWidth,
         imageHeight,
-        style,
+        nativeExport.style,
         cropBox
       );
     }
