@@ -185,6 +185,8 @@ interface EditorState {
   promptPolygon: { x: number; y: number }[] | null;
   granularity: 0 | 1 | 2;
   rawMasks: RawSamMasks | null;
+  committedAiAlpha: Uint8ClampedArray | null;
+  lastPointLabel: 0 | 1;
   hoverAlpha: Uint8ClampedArray | null;
   aiAlpha: Uint8ClampedArray | null;
   manualDelta: Int16Array | null;
@@ -324,12 +326,34 @@ function recomputeFinalAlpha(state: {
   );
 }
 
+function compositeClickMask(
+  committed: Uint8ClampedArray | null,
+  clickMask: Uint8ClampedArray,
+  label: 0 | 1
+): Uint8ClampedArray {
+  if (!committed) return clickMask;
+  const out = new Uint8ClampedArray(committed.length);
+  if (label === 1) {
+    for (let i = 0; i < out.length; i++) {
+      out[i] = committed[i] > clickMask[i] ? committed[i] : clickMask[i];
+    }
+  } else {
+    for (let i = 0; i < out.length; i++) {
+      const v = committed[i] - clickMask[i];
+      out[i] = v > 0 ? v : 0;
+    }
+  }
+  return out;
+}
+
 function snapshotFromState(s: EditorState): HistorySnapshot {
   return {
     promptPoints: s.promptPoints,
     promptBox: s.promptBox,
     granularity: s.granularity,
     rawMasks: s.rawMasks,
+    committedAiAlpha: s.committedAiAlpha,
+    lastPointLabel: s.lastPointLabel,
     aiAlpha: s.aiAlpha,
     manualDelta: s.manualDelta,
   };
@@ -414,10 +438,10 @@ export const useEditorStore = create<EditorState>((set, get) => {
               state.workWidth,
               state.workHeight
             );
-          } else if (state.promptPoints.length <= 1 && !state.rawMasks) {
+          } else {
             gran = selectWholeObjectMaskIndex(raw);
           }
-          let aiAlpha = upsampleSamLogitsToNative(
+          let clickAlpha = upsampleSamLogitsToNative(
             raw,
             gran,
             state.workWidth,
@@ -429,7 +453,7 @@ export const useEditorStore = create<EditorState>((set, get) => {
               state.workWidth,
               state.workHeight
             );
-            const constrained = applyPolygonConstraint(aiAlpha, polyMask);
+            const constrained = applyPolygonConstraint(clickAlpha, polyMask);
             let nonZero = 0;
             for (let i = 0; i < constrained.length; i++) {
               if (constrained[i] > 20) {
@@ -437,8 +461,13 @@ export const useEditorStore = create<EditorState>((set, get) => {
                 if (nonZero >= 16) break;
               }
             }
-            aiAlpha = nonZero >= 16 ? constrained : polyMask;
+            clickAlpha = nonZero >= 16 ? constrained : polyMask;
           }
+          const aiAlpha = compositeClickMask(
+            state.committedAiAlpha,
+            clickAlpha,
+            state.lastPointLabel
+          );
           const finalAlpha = recomputeFinalAlpha({
             aiAlpha,
             manualDelta: state.manualDelta,
@@ -522,6 +551,8 @@ export const useEditorStore = create<EditorState>((set, get) => {
     promptPolygon: null,
     granularity: 2,
     rawMasks: null,
+    committedAiAlpha: null,
+    lastPointLabel: 1,
     hoverAlpha: null,
     aiAlpha: null,
     manualDelta: null,
@@ -669,6 +700,8 @@ export const useEditorStore = create<EditorState>((set, get) => {
         promptBox: null,
         promptPolygon: null,
         rawMasks: null,
+        committedAiAlpha: null,
+        lastPointLabel: 1,
         hoverAlpha: null,
         aiAlpha: null,
         manualDelta: null,
@@ -715,15 +748,19 @@ export const useEditorStore = create<EditorState>((set, get) => {
 
       set({
         promptPoints: nextPoints,
+        committedAiAlpha: state.aiAlpha,
+        lastPointLabel: point.label,
         workerStatus: 'decoding',
         canUndo: history.canUndo(),
         canRedo: history.canRedo(),
       });
 
+      // Decode this individual click as a positive point prompt so its
+      // Part / Object / Full scope can be tuned independently and composited
       postToWorker({
         type: 'DECODE_PROMPT',
         imageId: state.imageId,
-        points: nextPoints,
+        points: [{ x: point.x, y: point.y, label: 1 }],
         box: state.promptBox,
         requestId: reqId,
         isHover: false,
@@ -740,6 +777,8 @@ export const useEditorStore = create<EditorState>((set, get) => {
 
       set({
         promptBox: box,
+        committedAiAlpha: state.aiAlpha,
+        lastPointLabel: 1,
         workerStatus: 'decoding',
         canUndo: history.canUndo(),
         canRedo: history.canRedo(),
@@ -748,7 +787,7 @@ export const useEditorStore = create<EditorState>((set, get) => {
       postToWorker({
         type: 'DECODE_PROMPT',
         imageId: state.imageId,
-        points: state.promptPoints,
+        points: [],
         box,
         requestId: reqId,
         isHover: false,
@@ -782,6 +821,8 @@ export const useEditorStore = create<EditorState>((set, get) => {
         promptPoints: [],
         promptBox: box,
         promptPolygon: polygon,
+        committedAiAlpha: state.aiAlpha,
+        lastPointLabel: 1,
         rawMasks: null,
         workerStatus: 'decoding',
         canUndo: history.canUndo(),
@@ -815,6 +856,8 @@ export const useEditorStore = create<EditorState>((set, get) => {
         promptPoints: [centerPt],
         promptBox: null,
         promptPolygon: null,
+        committedAiAlpha: null,
+        lastPointLabel: 1,
         rawMasks: null,
         workerStatus: 'decoding',
         canUndo: history.canUndo(),
@@ -884,10 +927,7 @@ export const useEditorStore = create<EditorState>((set, get) => {
       postToWorker({
         type: 'DECODE_PROMPT',
         imageId: state.imageId,
-        points: [
-          ...state.promptPoints,
-          { x, y, label: state.pointLabelMode },
-        ],
+        points: [{ x, y, label: 1 }],
         box: state.promptBox,
         requestId: reqId,
         isHover: true,
@@ -914,7 +954,7 @@ export const useEditorStore = create<EditorState>((set, get) => {
         return;
       }
       history.push(snapshotFromState(state));
-      let aiAlpha = upsampleSamLogitsToNative(
+      let clickAlpha = upsampleSamLogitsToNative(
         state.rawMasks,
         granularity,
         state.workWidth,
@@ -926,8 +966,13 @@ export const useEditorStore = create<EditorState>((set, get) => {
           state.workWidth,
           state.workHeight
         );
-        aiAlpha = applyPolygonConstraint(aiAlpha, polyMask);
+        clickAlpha = applyPolygonConstraint(clickAlpha, polyMask);
       }
+      const aiAlpha = compositeClickMask(
+        state.committedAiAlpha,
+        clickAlpha,
+        state.lastPointLabel
+      );
       const finalAlpha = recomputeFinalAlpha({
         aiAlpha,
         manualDelta: state.manualDelta,
@@ -997,6 +1042,8 @@ export const useEditorStore = create<EditorState>((set, get) => {
         promptBox: null,
         promptPolygon: null,
         rawMasks: null,
+        committedAiAlpha: null,
+        lastPointLabel: 1,
         aiAlpha: null,
         manualDelta: null,
         finalAlpha: null,
@@ -1133,19 +1180,26 @@ export const useEditorStore = create<EditorState>((set, get) => {
       const exportScale = imageWidth / workWidth;
       const scaledStyle = scaleStyleSettings(style, exportScale);
 
-      let nativeAiAlpha = rawMasks
-        ? upsampleSamLogitsToNative(rawMasks, granularity, imageWidth, imageHeight)
-        : aiAlpha
-          ? new Uint8ClampedArray(
-              upscaleManualDelta(
-                Int16Array.from(aiAlpha),
-                workWidth,
-                workHeight,
-                imageWidth,
-                imageHeight
-              )
-            )
-          : null;
+      let nativeAiAlpha: Uint8ClampedArray | null = null;
+      if (aiAlpha) {
+        // Upscale the composite work-res AI mask (preserving all per-click Part/Object/Full choices)
+        nativeAiAlpha = new Uint8ClampedArray(
+          upscaleManualDelta(
+            Int16Array.from(aiAlpha),
+            workWidth,
+            workHeight,
+            imageWidth,
+            imageHeight
+          )
+        );
+      } else if (rawMasks) {
+        nativeAiAlpha = upsampleSamLogitsToNative(
+          rawMasks,
+          granularity,
+          imageWidth,
+          imageHeight
+        );
+      }
 
       if (nativeAiAlpha && state.promptPolygon && state.promptPolygon.length >= 3) {
         const scaledPoly = state.promptPolygon.map((p) => ({

@@ -5,6 +5,8 @@ export interface HistorySnapshot {
   promptBox: PromptBox | null;
   granularity: 0 | 1 | 2;
   rawMasks: RawSamMasks | null;
+  committedAiAlpha: Uint8ClampedArray | null;
+  lastPointLabel: 0 | 1;
   aiAlpha: Uint8ClampedArray | null;
   manualDelta: Int16Array | null;
 }
@@ -55,8 +57,10 @@ export class HistoryManager {
       promptPoints: s.promptPoints.map((p) => ({ ...p })),
       promptBox: s.promptBox ? { ...s.promptBox } : null,
       granularity: s.granularity,
-      // rawMasks and aiAlpha are never mutated in-place, so sharing references avoids multi-MB copies
+      // rawMasks, committedAiAlpha, and aiAlpha are never mutated in-place, so sharing references avoids multi-MB copies
       rawMasks: s.rawMasks,
+      committedAiAlpha: s.committedAiAlpha,
+      lastPointLabel: s.lastPointLabel,
       aiAlpha: s.aiAlpha,
       manualDelta: s.manualDelta ? new Int16Array(s.manualDelta) : null,
     };
