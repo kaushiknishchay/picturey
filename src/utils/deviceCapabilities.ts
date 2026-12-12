@@ -48,8 +48,8 @@ export async function detectDeviceCapabilities(): Promise<DeviceCapabilities> {
     navigator.maxTouchPoints > 0 &&
     window.innerWidth < 1024;
 
-  const useHD = hasWebGPU && !isMobile && deviceMemoryGB >= 6;
-  const recommendedTier: ResolvedModelTier = useHD ? 'hd' : 'lite';
+  // Default Auto to SlimSAM-77 (fast, accurate, and avoids SAM2.1 WebGPU ConvTranspose checkerboard bugs)
+  const recommendedTier: ResolvedModelTier = 'lite';
   const recommendedDevice: InferenceDevice = hasWebGPU ? 'webgpu' : 'wasm';
 
   return {
@@ -68,10 +68,12 @@ export function resolveModelConfig(
   const tier: ResolvedModelTier =
     requestedTier === 'auto' ? capabilities.recommendedTier : requestedTier;
 
-  const device: InferenceDevice = capabilities.hasWebGPU ? 'webgpu' : 'wasm';
+  // SAM 2.1 Tiny has WebGPU ConvTranspose checkerboard artifacts in onnxruntime-web;
+  // run HD on WASM for clean masks, and Lite (SlimSAM-77) on WebGPU or WASM.
+  const device: InferenceDevice =
+    tier === 'hd' ? 'wasm' : capabilities.hasWebGPU ? 'webgpu' : 'wasm';
   const entry = MODEL_CATALOG[tier];
 
-  // Use fp32 on WebGPU to avoid fp16 NaN/precision bugs in SAM2 decoders, q8 on WASM for Lite
   const dtype: ModelConfig['dtype'] =
     device === 'webgpu' ? 'fp32' : tier === 'lite' ? 'q8' : 'fp32';
 
