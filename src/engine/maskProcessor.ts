@@ -10,7 +10,8 @@ export function selectWholeObjectMaskIndex(raw: RawSamMasks): 0 | 1 | 2 {
   const { logits, maskWidth, maskHeight, iouScores } = raw;
   const planeSize = maskWidth * maskHeight;
   const maxIou = Math.max(...iouScores);
-  const iouThreshold = Math.max(0.4, maxIou - 0.22);
+  // Accept any plausible mask (IoU >= 0.45, or within 0.35 of max if overall confidence is low)
+  const iouThreshold = Math.min(0.45, maxIou * 0.7);
 
   let bestIdx: 0 | 1 | 2 = iouScores.indexOf(maxIou) as 0 | 1 | 2;
   let bestArea = -1;
