@@ -67,6 +67,7 @@ export type EditorMode = 'extract' | 'compose';
 export type ActiveTool =
   | 'smart_click'
   | 'box_select'
+  | 'polygon_select'
   | 'brush_restore'
   | 'brush_erase'
   | 'hand';

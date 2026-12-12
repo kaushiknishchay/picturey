@@ -7,6 +7,7 @@ import {
   Layers2,
   MousePointerClick,
   Paintbrush,
+  Pentagon,
   RotateCcw,
   Trash2,
 } from 'lucide-react';
@@ -57,6 +58,13 @@ export const LeftToolRail: React.FC = () => {
       shortLabel: 'Box',
       hint: 'Drag a bounding box around the object',
       icon: <BoxSelect className="w-4 h-4" />,
+    },
+    {
+      id: 'polygon_select',
+      label: 'Polygon Select',
+      shortLabel: 'Poly',
+      hint: 'Click points around an object, then close or double-click to auto-select inside',
+      icon: <Pentagon className="w-4 h-4" />,
     },
     {
       id: 'brush_restore',

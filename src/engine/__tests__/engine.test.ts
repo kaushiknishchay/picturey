@@ -1,7 +1,10 @@
 import { describe, expect, test } from 'bun:test';
 import {
+  applyPolygonConstraint,
   composeFinalAlpha,
   computeMaskBoundingBox,
+  getPolygonInteriorPoint,
+  isPointInPolygon,
   selectWholeObjectMaskIndex,
   sortMasksByArea,
   upsampleSamLogitsToNative,
@@ -113,6 +116,25 @@ describe('maskProcessor', () => {
     alpha[3 * 5 + 4] = 200; // (4, 3)
     const bbox = computeMaskBoundingBox(alpha, 5, 5);
     expect(bbox).toEqual({ x: 2, y: 1, width: 3, height: 3 });
+  });
+
+  test('polygon helpers detect interior points and constrain alpha outside polygon', () => {
+    // L-shaped concave polygon where centroid is outside
+    const poly = [
+      { x: 0, y: 0 },
+      { x: 10, y: 0 },
+      { x: 10, y: 2 },
+      { x: 2, y: 2 },
+      { x: 2, y: 10 },
+      { x: 0, y: 10 },
+    ];
+    const pt = getPolygonInteriorPoint(poly);
+    expect(isPointInPolygon(pt.x, pt.y, poly)).toBe(true);
+
+    const alpha = new Uint8ClampedArray([255, 255, 255, 255]);
+    const polyMask = new Uint8ClampedArray([255, 0, 128, 0]);
+    const constrained = applyPolygonConstraint(alpha, polyMask);
+    expect(Array.from(constrained)).toEqual([255, 0, 128, 0]);
   });
 });
 

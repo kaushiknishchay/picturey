@@ -438,3 +438,107 @@ export function upscaleManualDelta(
 
   return dst;
 }
+
+/**
+ * Ray-casting point-in-polygon check.
+ */
+export function isPointInPolygon(
+  x: number,
+  y: number,
+  polygon: { x: number; y: number }[]
+): boolean {
+  let inside = false;
+  for (let i = 0, j = polygon.length - 1; i < polygon.length; j = i++) {
+    const xi = polygon[i].x;
+    const yi = polygon[i].y;
+    const xj = polygon[j].x;
+    const yj = polygon[j].y;
+    const intersect =
+      yi > y !== yj > y && x < ((xj - xi) * (y - yi)) / (yj - yi + 1e-9) + xi;
+    if (intersect) inside = !inside;
+  }
+  return inside;
+}
+
+/**
+ * Returns a point guaranteed to lie inside the polygon (centroid if inside,
+ * otherwise midpoint of horizontal scanline at average Y).
+ */
+export function getPolygonInteriorPoint(
+  polygon: { x: number; y: number }[]
+): { x: number; y: number } {
+  let cx = 0;
+  let cy = 0;
+  for (const p of polygon) {
+    cx += p.x;
+    cy += p.y;
+  }
+  cx /= polygon.length;
+  cy /= polygon.length;
+
+  if (isPointInPolygon(cx, cy, polygon)) {
+    return { x: cx, y: cy };
+  }
+
+  const xs: number[] = [];
+  for (let i = 0, j = polygon.length - 1; i < polygon.length; j = i++) {
+    const p1 = polygon[i];
+    const p2 = polygon[j];
+    if ((p1.y <= cy && p2.y > cy) || (p2.y <= cy && p1.y > cy)) {
+      const t = (cy - p1.y) / (p2.y - p1.y);
+      xs.push(p1.x + t * (p2.x - p1.x));
+    }
+  }
+  xs.sort((a, b) => a - b);
+  if (xs.length >= 2) {
+    return { x: (xs[0] + xs[1]) / 2, y: cy };
+  }
+  return polygon[0];
+}
+
+/**
+ * Rasterizes a polygon into an alpha mask (0 outside, 255 inside) using 2D canvas.
+ */
+export function rasterizePolygonMask(
+  polygon: { x: number; y: number }[],
+  width: number,
+  height: number
+): Uint8ClampedArray {
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext('2d');
+  const out = new Uint8ClampedArray(width * height);
+  if (!ctx || polygon.length < 3) return out;
+
+  ctx.fillStyle = '#ffffff';
+  ctx.beginPath();
+  ctx.moveTo(polygon[0].x, polygon[0].y);
+  for (let i = 1; i < polygon.length; i++) {
+    ctx.lineTo(polygon[i].x, polygon[i].y);
+  }
+  ctx.closePath();
+  ctx.fill();
+
+  const data = ctx.getImageData(0, 0, width, height).data;
+  for (let i = 0; i < out.length; i++) {
+    out[i] = data[i * 4 + 3];
+  }
+  return out;
+}
+
+/**
+ * Masks an alpha array by a polygon mask so nothing outside the polygon bleeds in.
+ */
+export function applyPolygonConstraint(
+  alpha: Uint8ClampedArray,
+  polygonMask: Uint8ClampedArray
+): Uint8ClampedArray {
+  const out = new Uint8ClampedArray(alpha.length);
+  for (let i = 0; i < alpha.length; i++) {
+    const p = polygonMask[i];
+    if (p === 0) continue;
+    out[i] = p === 255 ? alpha[i] : Math.round((alpha[i] * p) / 255);
+  }
+  return out;
+}

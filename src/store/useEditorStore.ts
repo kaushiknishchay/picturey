@@ -1,7 +1,10 @@
 import { create } from 'zustand';
 import {
+  applyPolygonConstraint,
   composeFinalAlpha,
   computeMaskBoundingBox,
+  getPolygonInteriorPoint,
+  rasterizePolygonMask,
   selectWholeObjectMaskIndex,
   sortMasksByArea,
   upscaleManualDelta,
@@ -165,6 +168,7 @@ interface EditorState {
   // Segmentation State
   promptPoints: PromptPoint[];
   promptBox: PromptBox | null;
+  promptPolygon: { x: number; y: number }[] | null;
   granularity: 0 | 1 | 2;
   rawMasks: RawSamMasks | null;
   hoverAlpha: Uint8ClampedArray | null;
@@ -209,6 +213,7 @@ interface EditorState {
   // Prompting & Masking
   addPromptPoint: (point: PromptPoint) => void;
   setPromptBox: (box: PromptBox | null) => void;
+  setPromptPolygon: (polygon: { x: number; y: number }[] | null) => void;
   requestHoverPreview: (x: number, y: number) => void;
   clearHoverPreview: () => void;
   cycleGranularity: () => void;
@@ -370,12 +375,20 @@ export const useEditorStore = create<EditorState>((set, get) => {
           if (state.promptPoints.length <= 1 && !state.rawMasks) {
             gran = selectWholeObjectMaskIndex(raw);
           }
-          const aiAlpha = upsampleSamLogitsToNative(
+          let aiAlpha = upsampleSamLogitsToNative(
             raw,
             gran,
             state.workWidth,
             state.workHeight
           );
+          if (state.promptPolygon && state.promptPolygon.length >= 3) {
+            const polyMask = rasterizePolygonMask(
+              state.promptPolygon,
+              state.workWidth,
+              state.workHeight
+            );
+            aiAlpha = applyPolygonConstraint(aiAlpha, polyMask);
+          }
           const finalAlpha = recomputeFinalAlpha({
             aiAlpha,
             manualDelta: state.manualDelta,
@@ -453,6 +466,7 @@ export const useEditorStore = create<EditorState>((set, get) => {
 
     promptPoints: [],
     promptBox: null,
+    promptPolygon: null,
     granularity: 2,
     rawMasks: null,
     hoverAlpha: null,
@@ -576,6 +590,7 @@ export const useEditorStore = create<EditorState>((set, get) => {
           get().workerStatus === 'loading_model' ? 'loading_model' : 'encoding',
         promptPoints: [],
         promptBox: null,
+        promptPolygon: null,
         rawMasks: null,
         hoverAlpha: null,
         aiAlpha: null,
@@ -661,6 +676,51 @@ export const useEditorStore = create<EditorState>((set, get) => {
       });
     },
 
+    setPromptPolygon: (polygon) => {
+      const state = get();
+      if (!state.embeddingReady || !state.imageId || !polygon || polygon.length < 3) {
+        return;
+      }
+
+      history.push(snapshotFromState(state));
+      const reqId = ++decodeRequestCounter;
+      latestClickRequestId = reqId;
+
+      let x1 = Infinity;
+      let y1 = Infinity;
+      let x2 = -Infinity;
+      let y2 = -Infinity;
+      for (const p of polygon) {
+        if (p.x < x1) x1 = p.x;
+        if (p.y < y1) y1 = p.y;
+        if (p.x > x2) x2 = p.x;
+        if (p.y > y2) y2 = p.y;
+      }
+
+      const box: PromptBox = { x1, y1, x2, y2 };
+      const interior = getPolygonInteriorPoint(polygon);
+      const pts: PromptPoint[] = [{ x: interior.x, y: interior.y, label: 1 }];
+
+      set({
+        promptPoints: pts,
+        promptBox: box,
+        promptPolygon: polygon,
+        rawMasks: null,
+        workerStatus: 'decoding',
+        canUndo: history.canUndo(),
+        canRedo: history.canRedo(),
+      });
+
+      postToWorker({
+        type: 'DECODE_PROMPT',
+        imageId: state.imageId,
+        points: pts,
+        box,
+        requestId: reqId,
+        isHover: false,
+      });
+    },
+
     requestHoverPreview: (x, y) => {
       const state = get();
       if (
@@ -704,12 +764,20 @@ export const useEditorStore = create<EditorState>((set, get) => {
         return;
       }
       history.push(snapshotFromState(state));
-      const aiAlpha = upsampleSamLogitsToNative(
+      let aiAlpha = upsampleSamLogitsToNative(
         state.rawMasks,
         granularity,
         state.workWidth,
         state.workHeight
       );
+      if (state.promptPolygon && state.promptPolygon.length >= 3) {
+        const polyMask = rasterizePolygonMask(
+          state.promptPolygon,
+          state.workWidth,
+          state.workHeight
+        );
+        aiAlpha = applyPolygonConstraint(aiAlpha, polyMask);
+      }
       const finalAlpha = recomputeFinalAlpha({
         aiAlpha,
         manualDelta: state.manualDelta,
@@ -777,6 +845,7 @@ export const useEditorStore = create<EditorState>((set, get) => {
       set((prev) => ({
         promptPoints: [],
         promptBox: null,
+        promptPolygon: null,
         rawMasks: null,
         aiAlpha: null,
         manualDelta: null,
@@ -897,7 +966,7 @@ export const useEditorStore = create<EditorState>((set, get) => {
       const exportScale = imageWidth / workWidth;
       const scaledStyle = scaleStyleSettings(style, exportScale);
 
-      const nativeAiAlpha = rawMasks
+      let nativeAiAlpha = rawMasks
         ? upsampleSamLogitsToNative(rawMasks, granularity, imageWidth, imageHeight)
         : aiAlpha
           ? new Uint8ClampedArray(
@@ -910,6 +979,15 @@ export const useEditorStore = create<EditorState>((set, get) => {
               )
             )
           : null;
+
+      if (nativeAiAlpha && state.promptPolygon && state.promptPolygon.length >= 3) {
+        const scaledPoly = state.promptPolygon.map((p) => ({
+          x: p.x * exportScale,
+          y: p.y * exportScale,
+        }));
+        const polyMask = rasterizePolygonMask(scaledPoly, imageWidth, imageHeight);
+        nativeAiAlpha = applyPolygonConstraint(nativeAiAlpha, polyMask);
+      }
 
       const nativeManualDelta = manualDelta
         ? upscaleManualDelta(
@@ -1024,6 +1102,7 @@ export const useEditorStore = create<EditorState>((set, get) => {
         cutouts: [...prev.cutouts, item],
         promptPoints: [],
         promptBox: null,
+        promptPolygon: null,
         rawMasks: null,
         aiAlpha: null,
         manualDelta: null,
@@ -1072,6 +1151,7 @@ export const useEditorStore = create<EditorState>((set, get) => {
         mode: 'extract',
         promptPoints: item.sourcePromptPoints.map((p) => ({ ...p })),
         promptBox: item.sourcePromptBox ? { ...item.sourcePromptBox } : null,
+        promptPolygon: null,
         granularity: item.sourceGranularity,
         aiAlpha: workAlpha,
         manualDelta: null,

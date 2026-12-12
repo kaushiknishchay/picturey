@@ -25,6 +25,7 @@ export const SegmentationCanvas: React.FC = () => {
     brushHardness,
     promptPoints,
     promptBox,
+    promptPolygon,
     granularity,
     rawMasks,
     hoverAlpha,
@@ -39,6 +40,7 @@ export const SegmentationCanvas: React.FC = () => {
     setGranularity,
     addPromptPoint,
     setPromptBox,
+    setPromptPolygon,
     requestHoverPreview,
     clearHoverPreview,
     pushHistorySnapshot,
@@ -59,6 +61,7 @@ export const SegmentationCanvas: React.FC = () => {
     null
   );
   const [dragBox, setDragBox] = useState<PromptBox | null>(null);
+  const [polyPoints, setPolyPoints] = useState<{ x: number; y: number }[]>([]);
 
   const isPanningRef = useRef(false);
   const panStartRef = useRef({ x: 0, y: 0, panX: 0, panY: 0 });
@@ -76,6 +79,29 @@ export const SegmentationCanvas: React.FC = () => {
     midX: number;
     midY: number;
   } | null>(null);
+
+  // Clear in-progress polygon if user switches tool or presses Escape/Enter/Backspace
+  useEffect(() => {
+    if (activeTool !== 'polygon_select') {
+      setPolyPoints([]);
+    }
+  }, [activeTool]);
+
+  useEffect(() => {
+    if (activeTool !== 'polygon_select' || polyPoints.length === 0) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setPolyPoints([]);
+      } else if (e.key === 'Backspace') {
+        setPolyPoints((prev) => prev.slice(0, -1));
+      } else if (e.key === 'Enter' && polyPoints.length >= 3) {
+        setPromptPolygon(polyPoints);
+        setPolyPoints([]);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [activeTool, polyPoints, setPromptPolygon]);
 
   // Fit image to viewport on new image load
   const fitToViewport = useCallback(() => {
@@ -319,6 +345,23 @@ export const SegmentationCanvas: React.FC = () => {
       isDrawingBoxRef.current = true;
       boxStartRef.current = pt;
       setDragBox({ x1: pt.x, y1: pt.y, x2: pt.x, y2: pt.y });
+    } else if (activeTool === 'polygon_select') {
+      if (!embeddingReady) return;
+      if (e.detail >= 2 && polyPoints.length >= 3) {
+        setPromptPolygon(polyPoints);
+        setPolyPoints([]);
+        return;
+      }
+      if (polyPoints.length >= 3) {
+        const first = polyPoints[0];
+        const distToFirst = Math.hypot(pt.x - first.x, pt.y - first.y);
+        if (distToFirst <= 14 / zoom) {
+          setPromptPolygon(polyPoints);
+          setPolyPoints([]);
+          return;
+        }
+      }
+      setPolyPoints((prev) => [...prev, { x: pt.x, y: pt.y }]);
     } else if (
       activeTool === 'brush_restore' ||
       activeTool === 'brush_erase'
@@ -587,7 +630,7 @@ export const SegmentationCanvas: React.FC = () => {
           />
 
           {/* Box Prompt Overlay */}
-          {activeBox && (
+          {activeBox && !promptPolygon && (
             <div
               style={{
                 left: Math.min(activeBox.x1, activeBox.x2),
@@ -598,6 +641,60 @@ export const SegmentationCanvas: React.FC = () => {
               }}
               className="absolute border-blue-400 border-dashed bg-blue-500/10"
             />
+          )}
+
+          {/* Polygon Prompt Overlay (in-progress or completed) */}
+          {(polyPoints.length > 0 || (promptPolygon && promptPolygon.length >= 3)) && (
+            <svg
+              width={workWidth}
+              height={workHeight}
+              viewBox={`0 0 ${workWidth} ${workHeight}`}
+              className="absolute inset-0 overflow-visible pointer-events-none"
+            >
+              {polyPoints.length > 0 ? (
+                <>
+                  <polyline
+                    points={polyPoints.map((p) => `${p.x},${p.y}`).join(' ')}
+                    fill="none"
+                    stroke="#60a5fa"
+                    strokeWidth={2 / zoom}
+                    strokeLinejoin="round"
+                  />
+                  {cursorPos && (
+                    <line
+                      x1={polyPoints[polyPoints.length - 1].x}
+                      y1={polyPoints[polyPoints.length - 1].y}
+                      x2={cursorPos.x}
+                      y2={cursorPos.y}
+                      stroke="#93c5fd"
+                      strokeWidth={1.5 / zoom}
+                      strokeDasharray={`${4 / zoom} ${4 / zoom}`}
+                    />
+                  )}
+                  {polyPoints.map((p, idx) => (
+                    <circle
+                      key={idx}
+                      cx={p.x}
+                      cy={p.y}
+                      r={(idx === 0 && polyPoints.length >= 3 ? 6 : 4) / zoom}
+                      fill={idx === 0 && polyPoints.length >= 3 ? '#10b981' : '#3b82f6'}
+                      stroke="#ffffff"
+                      strokeWidth={1.5 / zoom}
+                    />
+                  ))}
+                </>
+              ) : (
+                promptPolygon && (
+                  <polygon
+                    points={promptPolygon.map((p) => `${p.x},${p.y}`).join(' ')}
+                    fill="rgba(59, 130, 246, 0.06)"
+                    stroke="#60a5fa"
+                    strokeWidth={1.5 / zoom}
+                    strokeDasharray={`${5 / zoom} ${4 / zoom}`}
+                  />
+                )
+              )}
+            </svg>
           )}
 
           {/* Prompt Points Overlay */}
@@ -646,12 +743,41 @@ export const SegmentationCanvas: React.FC = () => {
         </div>
       )}
 
-      {/* Top Floating Selection Controls (Include/Exclude + Selection Scope) */}
-      {workBitmap && !eyedropperTarget && (activeTool === 'smart_click' || rawMasks) && (
+      {/* Top Floating Selection Controls (Include/Exclude + Polygon Finish + Selection Scope) */}
+      {workBitmap &&
+        !eyedropperTarget &&
+        (activeTool === 'smart_click' ||
+          polyPoints.length > 0 ||
+          rawMasks) && (
         <div
           onPointerDown={(e) => e.stopPropagation()}
           className="absolute top-3 left-1/2 -translate-x-1/2 z-10 max-w-[94vw] overflow-x-auto flex items-center gap-1.5 bg-slate-900/90 border border-slate-700 rounded-full p-1 shadow-lg text-xs whitespace-nowrap"
         >
+          {polyPoints.length > 0 && (
+            <div className="flex items-center gap-1 px-1">
+              <span className="text-[11px] text-slate-300 px-1.5">
+                {polyPoints.length} pt{polyPoints.length === 1 ? '' : 's'}
+              </span>
+              <button
+                onClick={() => {
+                  if (polyPoints.length >= 3) {
+                    setPromptPolygon(polyPoints);
+                    setPolyPoints([]);
+                  }
+                }}
+                disabled={polyPoints.length < 3}
+                className="px-2.5 py-1 rounded-full bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-white font-medium cursor-pointer"
+              >
+                Select Inside
+              </button>
+              <button
+                onClick={() => setPolyPoints([])}
+                className="px-2.5 py-1 rounded-full bg-slate-800 hover:bg-slate-700 text-slate-300 font-medium cursor-pointer"
+              >
+                Cancel
+              </button>
+            </div>
+          )}
           {activeTool === 'smart_click' && (
             <div className="flex items-center">
               <button
