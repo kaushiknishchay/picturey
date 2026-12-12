@@ -20,6 +20,9 @@ export const SegmentationCanvas: React.FC = () => {
   const styledCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const hoverOverlayCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const sampleCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const brushCursorRef = useRef<HTMLDivElement | null>(null);
+  const workRgbRef = useRef<Uint8ClampedArray | null>(null);
+  const brushImgDataRef = useRef<ImageData | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const {
@@ -165,6 +168,24 @@ export const SegmentationCanvas: React.FC = () => {
       window.removeEventListener('keyup', onKeyUp);
     };
   }, []);
+
+  // Cache workBitmap RGBA bytes once per image for instant 60fps brush & magic erase
+  useEffect(() => {
+    if (!workBitmap || workWidth === 0 || workHeight === 0) {
+      workRgbRef.current = null;
+      return;
+    }
+    const c = document.createElement('canvas');
+    c.width = workWidth;
+    c.height = workHeight;
+    const ctx = c.getContext('2d');
+    if (ctx) {
+      ctx.drawImage(workBitmap, 0, 0, workWidth, workHeight);
+      workRgbRef.current = ctx.getImageData(0, 0, workWidth, workHeight).data;
+    }
+    c.width = 0;
+    c.height = 0;
+  }, [workBitmap, workWidth, workHeight]);
 
   // Clear hover timer & release offscreen canvas GPU buffers on unmount
   useEffect(() => {
@@ -327,6 +348,44 @@ export const SegmentationCanvas: React.FC = () => {
     });
   };
 
+  const updateBrushDirtyRect = (
+    xMin: number,
+    yMin: number,
+    xMax: number,
+    yMax: number
+  ) => {
+    const canvas = displayCanvasRef.current;
+    const imgData = brushImgDataRef.current;
+    const delta = workingDeltaRef.current;
+    if (!canvas || !imgData || !delta) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    const isOverlay =
+      viewMode === 'overlay' && style.background.type === 'transparent';
+    const data = imgData.data;
+
+    for (let y = yMin; y <= yMax; y++) {
+      const row = y * workWidth;
+      for (let x = xMin; x <= xMax; x++) {
+        const idx = row + x;
+        const base = aiAlpha ? aiAlpha[idx] : 0;
+        const a = Math.max(0, Math.min(255, base + delta[idx]));
+        data[idx * 4 + 3] = isOverlay ? Math.round(82 + (173 * a) / 255) : a;
+      }
+    }
+
+    ctx.putImageData(
+      imgData,
+      0,
+      0,
+      xMin,
+      yMin,
+      xMax - xMin + 1,
+      yMax - yMin + 1
+    );
+  };
+
   const handlePointerDown = (e: React.PointerEvent) => {
     if (!workBitmap) return;
     (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
@@ -416,13 +475,8 @@ export const SegmentationCanvas: React.FC = () => {
       polyLastPtRef.current = pt;
       setPolyPoints((prev) => [...prev, { x: pt.x, y: pt.y }]);
     } else if (activeTool === 'magic_erase') {
-      const c = document.createElement('canvas');
-      c.width = workWidth;
-      c.height = workHeight;
-      const ctx = c.getContext('2d');
-      if (!ctx) return;
-      ctx.drawImage(workBitmap, 0, 0, workWidth, workHeight);
-      const rgbData = ctx.getImageData(0, 0, workWidth, workHeight).data;
+      const rgbData = workRgbRef.current;
+      if (!rgbData) return;
       pushHistorySnapshot();
       const delta = manualDelta
         ? new Int16Array(manualDelta)
@@ -447,6 +501,30 @@ export const SegmentationCanvas: React.FC = () => {
       const delta = manualDelta
         ? new Int16Array(manualDelta)
         : new Int16Array(workWidth * workHeight);
+      workingDeltaRef.current = delta;
+      lastBrushPtRef.current = pt;
+
+      // Prepare single ImageData buffer for zero-allocation dirty-rect painting
+      const rgb = workRgbRef.current;
+      const canvas = displayCanvasRef.current;
+      const ctx = canvas?.getContext('2d');
+      if (rgb && canvas && ctx) {
+        const imgData = ctx.createImageData(workWidth, workHeight);
+        imgData.data.set(rgb);
+        const isOverlay =
+          viewMode === 'overlay' && style.background.type === 'transparent';
+        const len = workWidth * workHeight;
+        for (let i = 0; i < len; i++) {
+          const base = aiAlpha ? aiAlpha[i] : 0;
+          const a = Math.max(0, Math.min(255, base + delta[i]));
+          imgData.data[i * 4 + 3] = isOverlay
+            ? Math.round(82 + (173 * a) / 255)
+            : a;
+        }
+        brushImgDataRef.current = imgData;
+        ctx.putImageData(imgData, 0, 0);
+      }
+
       const isExcludeBrush =
         activeTool === 'brush_erase' || e.altKey || e.button === 2;
       paintBrushDab(
@@ -460,9 +538,13 @@ export const SegmentationCanvas: React.FC = () => {
         brushHardness,
         isExcludeBrush ? 'erase' : 'restore'
       );
-      workingDeltaRef.current = delta;
-      lastBrushPtRef.current = pt;
-      commitManualDelta(delta);
+      const rCeil = Math.ceil(brushSize / 2) + 1;
+      updateBrushDirtyRect(
+        Math.max(0, Math.floor(pt.x - rCeil)),
+        Math.max(0, Math.floor(pt.y - rCeil)),
+        Math.min(workWidth - 1, Math.ceil(pt.x + rCeil)),
+        Math.min(workHeight - 1, Math.ceil(pt.y + rCeil))
+      );
     }
   };
 
@@ -507,7 +589,17 @@ export const SegmentationCanvas: React.FC = () => {
     }
 
     const pt = screenToImage(e.clientX, e.clientY);
-    setCursorPos(pt);
+
+    // Move brush cursor directly via DOM ref for zero React re-render overhead
+    if (brushCursorRef.current) {
+      brushCursorRef.current.style.left = `${pt.x}px`;
+      brushCursorRef.current.style.top = `${pt.y}px`;
+      brushCursorRef.current.style.display = 'block';
+    }
+
+    if (activeTool === 'polygon_select') {
+      setCursorPos(pt);
+    }
 
     if (isPanningRef.current) {
       setPan({
@@ -550,6 +642,12 @@ export const SegmentationCanvas: React.FC = () => {
           ? 'erase'
           : 'restore';
 
+      const rCeil = Math.ceil(brushSize / 2) + 1;
+      let dXMin = workWidth - 1;
+      let dYMin = workHeight - 1;
+      let dXMax = 0;
+      let dYMax = 0;
+
       for (let i = 1; i <= steps; i++) {
         const t = i / steps;
         const ix = prev.x + (pt.x - prev.x) * t;
@@ -565,9 +663,15 @@ export const SegmentationCanvas: React.FC = () => {
           brushHardness,
           mode
         );
+        dXMin = Math.min(dXMin, Math.max(0, Math.floor(ix - rCeil)));
+        dYMin = Math.min(dYMin, Math.max(0, Math.floor(iy - rCeil)));
+        dXMax = Math.max(dXMax, Math.min(workWidth - 1, Math.ceil(ix + rCeil)));
+        dYMax = Math.max(dYMax, Math.min(workHeight - 1, Math.ceil(iy + rCeil)));
       }
       lastBrushPtRef.current = pt;
-      commitManualDelta(new Int16Array(delta));
+      if (dXMax >= dXMin && dYMax >= dYMin) {
+        updateBrushDirtyRect(dXMin, dYMin, dXMax, dYMax);
+      }
       return;
     }
 
@@ -626,8 +730,13 @@ export const SegmentationCanvas: React.FC = () => {
     }
     if (isBrushingRef.current) {
       isBrushingRef.current = false;
+      brushImgDataRef.current = null;
+      const finalDelta = workingDeltaRef.current;
       workingDeltaRef.current = null;
       lastBrushPtRef.current = null;
+      if (finalDelta) {
+        commitManualDelta(finalDelta);
+      }
     }
   };
 
@@ -659,6 +768,9 @@ export const SegmentationCanvas: React.FC = () => {
       onPointerCancel={handlePointerUp}
       onPointerLeave={() => {
         setCursorPos(null);
+        if (brushCursorRef.current) {
+          brushCursorRef.current.style.display = 'none';
+        }
         clearHoverPreview();
       }}
       onContextMenu={(e) => e.preventDefault()}
@@ -815,18 +927,18 @@ export const SegmentationCanvas: React.FC = () => {
             />
           ))}
 
-          {/* Brush Cursor */}
-          {isBrush && cursorPos && !spacePressed && (
+          {/* Brush Cursor (DOM-ref positioned for zero React re-renders) */}
+          {isBrush && !spacePressed && (
             <div
+              ref={brushCursorRef}
               style={{
-                left: cursorPos.x,
-                top: cursorPos.y,
+                display: 'none',
                 width: brushSize,
                 height: brushSize,
                 borderWidth: Math.max(1, 1.5 / zoom),
                 transform: 'translate(-50%, -50%)',
               }}
-              className={`absolute rounded-full ${
+              className={`absolute rounded-full pointer-events-none ${
                 activeTool === 'brush_restore'
                   ? 'border-emerald-400 bg-emerald-400/10'
                   : 'border-red-400 bg-red-400/10'
