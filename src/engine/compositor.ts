@@ -3,6 +3,7 @@ import type {
   CutoutItem,
   OutlineSettings,
   SceneLayer,
+  SceneTextLayer,
   StyleSettings,
 } from '../types/editor';
 import { computeMaskBoundingBox } from './maskProcessor';
@@ -42,6 +43,7 @@ export function scaleStyleSettings(
     edgeRefine: {
       expandContract: Math.round(style.edgeRefine.expandContract * scale),
       feather: Math.round(style.edgeRefine.feather * scale),
+      decontaminate: style.edgeRefine.decontaminate,
     },
     outline: {
       ...style.outline,
@@ -61,13 +63,74 @@ export function scaleStyleSettings(
 }
 
 /**
+ * Removes background color spill/halos on semi-transparent border pixels (0 < alpha < 245)
+ * by sampling nearby solid foreground pixels (alpha >= 245) and blending their RGB.
+ */
+function decontaminateEdgePixels(
+  data: Uint8ClampedArray,
+  alphaMask: Uint8ClampedArray,
+  width: number,
+  height: number,
+  strengthPct: number
+): void {
+  if (strengthPct <= 0) return;
+  const strength = Math.min(1, Math.max(0, strengthPct / 100));
+  const searchRadius = 5;
+
+  for (let y = 0; y < height; y++) {
+    const row = y * width;
+    for (let x = 0; x < width; x++) {
+      const idx = row + x;
+      const a = alphaMask[idx];
+      if (a === 0 || a >= 245) continue;
+
+      let rSum = 0;
+      let gSum = 0;
+      let bSum = 0;
+      let count = 0;
+
+      const yMin = Math.max(0, y - searchRadius);
+      const yMax = Math.min(height - 1, y + searchRadius);
+      const xMin = Math.max(0, x - searchRadius);
+      const xMax = Math.min(width - 1, x + searchRadius);
+
+      for (let sy = yMin; sy <= yMax; sy += 2) {
+        const sRow = sy * width;
+        for (let sx = xMin; sx <= xMax; sx += 2) {
+          const sIdx = sRow + sx;
+          if (alphaMask[sIdx] >= 245) {
+            const sp = sIdx * 4;
+            rSum += data[sp];
+            gSum += data[sp + 1];
+            bSum += data[sp + 2];
+            count++;
+          }
+        }
+      }
+
+      if (count > 0) {
+        const p = idx * 4;
+        const fgR = rSum / count;
+        const fgG = gSum / count;
+        const fgB = bSum / count;
+        const edgeWeight = strength * (1 - a / 255);
+        data[p] = Math.round(data[p] + (fgR - data[p]) * edgeWeight);
+        data[p + 1] = Math.round(data[p + 1] + (fgG - data[p + 1]) * edgeWeight);
+        data[p + 2] = Math.round(data[p + 2] + (fgB - data[p + 2]) * edgeWeight);
+      }
+    }
+  }
+}
+
+/**
  * Creates a full-res canvas containing ONLY the masked subject (no outline/shadow/bg).
  */
 export function buildSubjectCanvas(
   sourceImage: ImageBitmap | HTMLCanvasElement,
   alphaMask: Uint8ClampedArray,
   width: number,
-  height: number
+  height: number,
+  decontaminate = 0
 ): HTMLCanvasElement {
   const canvas = createCanvas(width, height);
   const ctx = canvas.getContext('2d', { willReadFrequently: true });
@@ -77,6 +140,10 @@ export function buildSubjectCanvas(
   const imgData = ctx.getImageData(0, 0, width, height);
   const data = imgData.data;
   const len = width * height;
+
+  if (decontaminate > 0) {
+    decontaminateEdgePixels(data, alphaMask, width, height, decontaminate);
+  }
 
   for (let i = 0; i < len; i++) {
     data[i * 4 + 3] = alphaMask[i];
@@ -124,9 +191,16 @@ export function buildCutoutWithOutlineCanvas(
   alphaMask: Uint8ClampedArray,
   width: number,
   height: number,
-  outline: OutlineSettings
+  outline: OutlineSettings,
+  decontaminate = 0
 ): HTMLCanvasElement {
-  const subjectCanvas = buildSubjectCanvas(sourceImage, alphaMask, width, height);
+  const subjectCanvas = buildSubjectCanvas(
+    sourceImage,
+    alphaMask,
+    width,
+    height,
+    decontaminate
+  );
   if (!outline.enabled || outline.width <= 0) {
     return subjectCanvas;
   }
@@ -311,7 +385,8 @@ export function renderStyledCutout(
     alphaMask,
     width,
     height,
-    style.outline
+    style.outline,
+    style.edgeRefine.decontaminate
   );
 
   // 3. Drop Shadow + Foreground
@@ -339,7 +414,8 @@ export function renderSceneComposition(
   background: BackgroundSettings,
   sourceImage: ImageBitmap | null,
   layers: SceneLayer[],
-  cutouts: CutoutItem[]
+  cutouts: CutoutItem[],
+  textLayers: SceneTextLayer[] = []
 ): HTMLCanvasElement {
   const out = createCanvas(sceneWidth, sceneHeight);
   const ctx = out.getContext('2d');
@@ -347,42 +423,69 @@ export function renderSceneComposition(
 
   renderBackgroundLayer(ctx, sceneWidth, sceneHeight, background, sourceImage);
 
-  const sorted = [...layers]
-    .filter((l) => l.visible)
-    .sort((a, b) => a.zIndex - b.zIndex);
-
   const cutoutMap = new Map(cutouts.map((c) => [c.id, c]));
 
-  for (const layer of sorted) {
-    const cutout = cutoutMap.get(layer.cutoutId);
-    if (!cutout) continue;
+  type RenderItem =
+    | { kind: 'cutout'; zIndex: number; layer: SceneLayer }
+    | { kind: 'text'; zIndex: number; textLayer: SceneTextLayer };
 
-    const fg = buildCutoutWithOutlineCanvas(
-      cutout.croppedBitmap,
-      cutout.alphaMask,
-      cutout.bbox.width,
-      cutout.bbox.height,
-      cutout.style.outline
-    );
+  const items: RenderItem[] = [
+    ...layers
+      .filter((l) => l.visible)
+      .map((l) => ({ kind: 'cutout' as const, zIndex: l.zIndex, layer: l })),
+    ...textLayers
+      .filter((t) => t.visible && t.text.trim().length > 0)
+      .map((t) => ({ kind: 'text' as const, zIndex: t.zIndex, textLayer: t })),
+  ].sort((a, b) => a.zIndex - b.zIndex);
 
-    ctx.save();
-    ctx.translate(layer.x, layer.y);
-    ctx.rotate(layer.rotation);
-    ctx.scale(
-      layer.scaleX * (layer.flipH ? -1 : 1),
-      layer.scaleY
-    );
+  for (const item of items) {
+    if (item.kind === 'cutout') {
+      const layer = item.layer;
+      const cutout = cutoutMap.get(layer.cutoutId);
+      if (!cutout) continue;
 
-    if (cutout.style.shadow.enabled) {
-      const [r, g, b] = hexToRgb(cutout.style.shadow.color);
-      ctx.shadowColor = `rgba(${r}, ${g}, ${b}, ${cutout.style.shadow.opacity})`;
-      ctx.shadowBlur = cutout.style.shadow.blur;
-      ctx.shadowOffsetX = cutout.style.shadow.offsetX;
-      ctx.shadowOffsetY = cutout.style.shadow.offsetY;
+      const fg = buildCutoutWithOutlineCanvas(
+        cutout.croppedBitmap,
+        cutout.alphaMask,
+        cutout.bbox.width,
+        cutout.bbox.height,
+        cutout.style.outline,
+        cutout.style.edgeRefine.decontaminate
+      );
+
+      ctx.save();
+      ctx.globalAlpha = layer.opacity ?? 1;
+      ctx.globalCompositeOperation = layer.blendMode ?? 'source-over';
+      ctx.translate(layer.x, layer.y);
+      ctx.rotate(layer.rotation);
+      ctx.scale(layer.scaleX * (layer.flipH ? -1 : 1), layer.scaleY);
+
+      if (cutout.style.shadow.enabled) {
+        const [r, g, b] = hexToRgb(cutout.style.shadow.color);
+        ctx.shadowColor = `rgba(${r}, ${g}, ${b}, ${cutout.style.shadow.opacity})`;
+        ctx.shadowBlur = cutout.style.shadow.blur;
+        ctx.shadowOffsetX = cutout.style.shadow.offsetX;
+        ctx.shadowOffsetY = cutout.style.shadow.offsetY;
+      }
+
+      ctx.drawImage(fg, -cutout.bbox.width / 2, -cutout.bbox.height / 2);
+      ctx.restore();
+    } else {
+      const t = item.textLayer;
+      ctx.save();
+      ctx.globalAlpha = t.opacity ?? 1;
+      ctx.translate(t.x, t.y);
+      ctx.rotate(t.rotation);
+      ctx.font = `${t.fontWeight} ${t.fontSize}px system-ui, -apple-system, sans-serif`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = t.color;
+      ctx.shadowColor = 'rgba(0,0,0,0.45)';
+      ctx.shadowBlur = Math.max(2, t.fontSize * 0.08);
+      ctx.shadowOffsetY = Math.max(1, t.fontSize * 0.04);
+      ctx.fillText(t.text, 0, 0);
+      ctx.restore();
     }
-
-    ctx.drawImage(fg, -cutout.bbox.width / 2, -cutout.bbox.height / 2);
-    ctx.restore();
   }
 
   return out;

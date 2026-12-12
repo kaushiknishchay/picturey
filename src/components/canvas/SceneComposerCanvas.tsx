@@ -5,12 +5,13 @@ import {
   FlipHorizontal2,
   Maximize2,
   Trash2,
+  Type,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
 import { renderSceneComposition } from '../../engine/compositor';
 import { useEditorStore } from '../../store/useEditorStore';
-import type { SceneAspectPreset } from '../../types/editor';
+import type { LayerBlendMode, SceneAspectPreset } from '../../types/editor';
 
 export function getSceneDimensions(
   aspect: SceneAspectPreset,
@@ -24,6 +25,8 @@ export function getSceneDimensions(
   if (aspect === '1:1') return { width: maxDim, height: maxDim };
   if (aspect === '4:5')
     return { width: Math.round(maxDim * 0.8), height: maxDim };
+  if (aspect === '9:16') return { width: 1080, height: 1920 };
+  if (aspect === 'yt_thumb') return { width: 1280, height: 720 };
   // 16:9
   return { width: maxDim, height: Math.round((maxDim * 9) / 16) };
 }
@@ -41,12 +44,18 @@ export const SceneComposerCanvas: React.FC = () => {
     sceneAspect,
     sceneLayers,
     selectedLayerId,
+    sceneTextLayers,
+    selectedTextLayerId,
     setSceneAspect,
     selectSceneLayer,
     updateSceneLayer,
     bringLayerForward,
     sendLayerBackward,
     removeSceneLayer,
+    addSceneTextLayer,
+    updateSceneTextLayer,
+    selectSceneTextLayer,
+    removeSceneTextLayer,
   } = useEditorStore();
 
   const { width: sceneW, height: sceneH } = useMemo(
@@ -56,6 +65,10 @@ export const SceneComposerCanvas: React.FC = () => {
 
   const [zoom, setZoom] = useState(0.5);
   const [pan, setPan] = useState({ x: 40, y: 40 });
+  const [snapGuides, setSnapGuides] = useState<{ x: boolean; y: boolean }>({
+    x: false,
+    y: false,
+  });
   const activePointersRef = useRef<Map<number, { x: number; y: number }>>(
     new Map()
   );
@@ -68,6 +81,7 @@ export const SceneComposerCanvas: React.FC = () => {
   const interactionRef = useRef<
     | {
         type: 'move';
+        kind: 'cutout' | 'text';
         layerId: string;
         startX: number;
         startY: number;
@@ -133,13 +147,22 @@ export const SceneComposerCanvas: React.FC = () => {
       style.background,
       sourceBitmap,
       sceneLayers,
-      cutouts
+      cutouts,
+      sceneTextLayers
     );
     canvas.width = sceneW;
     canvas.height = sceneH;
     const ctx = canvas.getContext('2d');
     ctx?.drawImage(composed, 0, 0);
-  }, [sceneW, sceneH, style.background, sourceBitmap, sceneLayers, cutouts]);
+  }, [
+    sceneW,
+    sceneH,
+    style.background,
+    sourceBitmap,
+    sceneLayers,
+    cutouts,
+    sceneTextLayers,
+  ]);
 
   const screenToScene = (clientX: number, clientY: number) => {
     const rect = containerRef.current?.getBoundingClientRect();
@@ -154,6 +177,9 @@ export const SceneComposerCanvas: React.FC = () => {
   const selectedCutout = selectedLayer
     ? cutouts.find((c) => c.id === selectedLayer.cutoutId)
     : null;
+  const selectedTextLayer = sceneTextLayers.find(
+    (t) => t.id === selectedTextLayerId
+  );
 
   const handleCanvasPointerDown = (e: React.PointerEvent) => {
     (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
@@ -182,7 +208,35 @@ export const SceneComposerCanvas: React.FC = () => {
     }
 
     const pt = screenToScene(e.clientX, e.clientY);
-    // Hit test layers top-to-bottom
+
+    // Hit test text layers first (top-to-bottom)
+    const sortedTexts = [...sceneTextLayers].sort(
+      (a, b) => b.zIndex - a.zIndex
+    );
+    for (const tl of sortedTexts) {
+      const approxW = Math.max(80, tl.text.length * tl.fontSize * 0.6);
+      const approxH = tl.fontSize * 1.4;
+      if (
+        pt.x >= tl.x - approxW / 2 &&
+        pt.x <= tl.x + approxW / 2 &&
+        pt.y >= tl.y - approxH / 2 &&
+        pt.y <= tl.y + approxH / 2
+      ) {
+        selectSceneTextLayer(tl.id);
+        interactionRef.current = {
+          type: 'move',
+          kind: 'text',
+          layerId: tl.id,
+          startX: pt.x,
+          startY: pt.y,
+          origX: tl.x,
+          origY: tl.y,
+        };
+        return;
+      }
+    }
+
+    // Hit test cutout layers top-to-bottom
     const sorted = [...sceneLayers].sort((a, b) => b.zIndex - a.zIndex);
     for (const layer of sorted) {
       const c = cutouts.find((item) => item.id === layer.cutoutId);
@@ -196,8 +250,11 @@ export const SceneComposerCanvas: React.FC = () => {
         pt.y <= layer.y + hh
       ) {
         selectSceneLayer(layer.id);
+        selectSceneTextLayer(null);
+        useEditorStore.getState().selectSceneLayer(layer.id);
         interactionRef.current = {
           type: 'move',
+          kind: 'cutout',
           layerId: layer.id,
           startX: pt.x,
           startY: pt.y,
@@ -209,6 +266,7 @@ export const SceneComposerCanvas: React.FC = () => {
     }
 
     selectSceneLayer(null);
+    selectSceneTextLayer(null);
   };
 
   const handlePointerMove = (e: React.PointerEvent) => {
@@ -253,10 +311,20 @@ export const SceneComposerCanvas: React.FC = () => {
 
     const pt = screenToScene(e.clientX, e.clientY);
     if (act.type === 'move') {
-      updateSceneLayer(act.layerId, {
-        x: act.origX + (pt.x - act.startX),
-        y: act.origY + (pt.y - act.startY),
-      });
+      let nextX = act.origX + (pt.x - act.startX);
+      let nextY = act.origY + (pt.y - act.startY);
+      const snapThresh = 12 / zoom;
+      const snapX = Math.abs(nextX - sceneW / 2) < snapThresh;
+      const snapY = Math.abs(nextY - sceneH / 2) < snapThresh;
+      if (snapX) nextX = sceneW / 2;
+      if (snapY) nextY = sceneH / 2;
+      setSnapGuides({ x: snapX, y: snapY });
+
+      if (act.kind === 'text') {
+        updateSceneTextLayer(act.layerId, { x: nextX, y: nextY });
+      } else {
+        updateSceneLayer(act.layerId, { x: nextX, y: nextY });
+      }
     } else if (act.type === 'scale') {
       const dist = Math.max(10, Math.hypot(pt.x - act.cx, pt.y - act.cy));
       const ratio = dist / act.startDist;
@@ -277,6 +345,7 @@ export const SceneComposerCanvas: React.FC = () => {
     if (activePointersRef.current.size < 2) {
       pinchStateRef.current = null;
     }
+    setSnapGuides({ x: false, y: false });
     interactionRef.current = null;
   };
 
@@ -300,28 +369,76 @@ export const SceneComposerCanvas: React.FC = () => {
         className="absolute top-3 left-1/2 -translate-x-1/2 z-20 max-w-[94vw] overflow-x-auto flex items-center gap-1.5 sm:gap-2 bg-slate-900/95 border border-slate-700 rounded-xl px-2.5 sm:px-3 py-1.5 shadow-xl text-xs whitespace-nowrap"
       >
         <span className="text-slate-400">Artboard:</span>
-        {(['original', '1:1', '4:5', '16:9'] as SceneAspectPreset[]).map(
-          (preset) => (
-            <button
-              key={preset}
-              onClick={() => setSceneAspect(preset)}
-              className={`px-2 py-1 rounded-md capitalize cursor-pointer transition-colors ${
-                sceneAspect === preset
-                  ? 'bg-blue-600 text-white'
-                  : 'text-slate-300 hover:bg-slate-800'
-              }`}
-            >
-              {preset}
-            </button>
-          )
-        )}
+        {(
+          [
+            ['original', 'Original'],
+            ['1:1', '1:1'],
+            ['4:5', '4:5'],
+            ['16:9', '16:9'],
+            ['9:16', '9:16'],
+            ['yt_thumb', 'YT 720p'],
+          ] as [SceneAspectPreset, string][]
+        ).map(([preset, label]) => (
+          <button
+            key={preset}
+            onClick={() => setSceneAspect(preset)}
+            className={`px-2 py-1 rounded-md cursor-pointer transition-colors ${
+              sceneAspect === preset
+                ? 'bg-blue-600 text-white'
+                : 'text-slate-300 hover:bg-slate-800'
+            }`}
+          >
+            {label}
+          </button>
+        ))}
         <span className="text-[11px] font-mono text-slate-500 pl-1">
           {sceneW}×{sceneH}
         </span>
 
+        <div className="w-px h-4 bg-slate-700 mx-0.5" />
+        <button
+          onClick={() => addSceneTextLayer('Your Text')}
+          title="Add Text Layer"
+          className="flex items-center gap-1 px-2 py-1 rounded-md bg-slate-800 hover:bg-slate-700 text-slate-200 cursor-pointer"
+        >
+          <Type className="w-3.5 h-3.5 text-blue-400" />
+          <span>+ Text</span>
+        </button>
+
         {selectedLayer && (
           <>
             <div className="w-px h-4 bg-slate-700 mx-1" />
+            <label className="flex items-center gap-1 text-slate-400">
+              <span>Opacity</span>
+              <input
+                type="range"
+                min={0.1}
+                max={1}
+                step={0.05}
+                value={selectedLayer.opacity ?? 1}
+                onChange={(e) =>
+                  updateSceneLayer(selectedLayer.id, {
+                    opacity: Number(e.target.value),
+                  })
+                }
+                className="w-14 accent-blue-500 cursor-pointer"
+              />
+            </label>
+            <select
+              value={selectedLayer.blendMode ?? 'source-over'}
+              onChange={(e) =>
+                updateSceneLayer(selectedLayer.id, {
+                  blendMode: e.target.value as LayerBlendMode,
+                })
+              }
+              className="bg-slate-950 border border-slate-700 rounded px-1.5 py-0.5 text-[11px] text-slate-200 cursor-pointer"
+              title="Layer Blend Mode"
+            >
+              <option value="source-over">Normal</option>
+              <option value="multiply">Multiply</option>
+              <option value="screen">Screen</option>
+              <option value="overlay">Overlay</option>
+            </select>
             <button
               onClick={() =>
                 updateSceneLayer(selectedLayer.id, {
@@ -356,6 +473,53 @@ export const SceneComposerCanvas: React.FC = () => {
             </button>
           </>
         )}
+
+        {selectedTextLayer && (
+          <>
+            <div className="w-px h-4 bg-slate-700 mx-1" />
+            <input
+              type="text"
+              value={selectedTextLayer.text}
+              onChange={(e) =>
+                updateSceneTextLayer(selectedTextLayer.id, {
+                  text: e.target.value,
+                })
+              }
+              className="w-28 px-2 py-0.5 rounded bg-slate-950 border border-slate-700 text-slate-100 text-xs"
+              placeholder="Text..."
+            />
+            <input
+              type="color"
+              value={selectedTextLayer.color}
+              onChange={(e) =>
+                updateSceneTextLayer(selectedTextLayer.id, {
+                  color: e.target.value,
+                })
+              }
+              className="w-6 h-6 rounded bg-transparent border border-slate-700 cursor-pointer"
+            />
+            <input
+              type="range"
+              min={18}
+              max={240}
+              value={selectedTextLayer.fontSize}
+              onChange={(e) =>
+                updateSceneTextLayer(selectedTextLayer.id, {
+                  fontSize: Number(e.target.value),
+                })
+              }
+              className="w-16 accent-blue-500 cursor-pointer"
+              title="Font Size"
+            />
+            <button
+              onClick={() => removeSceneTextLayer(selectedTextLayer.id)}
+              title="Delete Text"
+              className="p-1 rounded hover:bg-red-600/20 text-red-400 cursor-pointer"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+            </button>
+          </>
+        )}
       </div>
 
       {/* Empty Hint */}
@@ -384,6 +548,20 @@ export const SceneComposerCanvas: React.FC = () => {
           style={{ width: sceneW, height: sceneH }}
           className="block"
         />
+
+        {/* Snap-to-Center Guides */}
+        {snapGuides.x && (
+          <div
+            style={{ left: sceneW / 2, width: Math.max(1, 1.5 / zoom) }}
+            className="absolute inset-y-0 bg-cyan-400/80 pointer-events-none"
+          />
+        )}
+        {snapGuides.y && (
+          <div
+            style={{ top: sceneH / 2, height: Math.max(1, 1.5 / zoom) }}
+            className="absolute inset-x-0 bg-cyan-400/80 pointer-events-none"
+          />
+        )}
 
         {/* Transform Handles for Selected Layer */}
         {selectedLayer && selectedCutout && (

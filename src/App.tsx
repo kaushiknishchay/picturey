@@ -5,19 +5,20 @@ import { BottomCutoutTray } from './components/layout/BottomCutoutTray';
 import { LeftToolRail } from './components/layout/LeftToolRail';
 import { RightInspector } from './components/layout/RightInspector';
 import { TopBar } from './components/layout/TopBar';
+import { BatchModal } from './components/modals/BatchModal';
 import { ErrorModal } from './components/modals/ErrorModal';
 import { ExportModal } from './components/modals/ExportModal';
 import { LoadingOverlay } from './components/modals/LoadingOverlay';
 import { useEditorStore } from './store/useEditorStore';
 
 export function App() {
-  const { initApp, mode, undo, redo } = useEditorStore();
+  const { initApp, mode, undo, redo, loadImageFile } = useEditorStore();
 
   useEffect(() => {
     void initApp();
   }, [initApp]);
 
-  // Global keyboard shortcuts for Undo/Redo
+  // Global keyboard shortcuts for Undo/Redo & Ctrl+V clipboard image paste
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
@@ -32,9 +33,27 @@ export function App() {
         redo();
       }
     };
+    const onPaste = (e: ClipboardEvent) => {
+      const items = e.clipboardData?.items;
+      if (!items) return;
+      for (const item of items) {
+        if (item.type.startsWith('image/')) {
+          const file = item.getAsFile();
+          if (file) {
+            e.preventDefault();
+            void loadImageFile(file);
+            break;
+          }
+        }
+      }
+    };
     window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [undo, redo]);
+    window.addEventListener('paste', onPaste);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('paste', onPaste);
+    };
+  }, [undo, redo, loadImageFile]);
 
   return (
     <div className="h-[100dvh] w-screen flex flex-col bg-slate-950 text-slate-100 overflow-hidden">
@@ -54,6 +73,7 @@ export function App() {
 
       <BottomCutoutTray />
       <ExportModal />
+      <BatchModal />
       <LoadingOverlay />
       <ErrorModal />
     </div>

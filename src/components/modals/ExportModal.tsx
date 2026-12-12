@@ -36,6 +36,7 @@ export const ExportModal: React.FC = () => {
     cutouts,
     sceneAspect,
     sceneLayers,
+    sceneTextLayers,
     getNativeExportData,
   } = useEditorStore();
 
@@ -88,7 +89,8 @@ export const ExportModal: React.FC = () => {
         style.background,
         sourceBitmap,
         sceneLayers,
-        cutouts
+        cutouts,
+        sceneTextLayers
       );
     } else {
       if (!sourceBitmap || !nativeExport) return null;
@@ -206,7 +208,9 @@ export const ExportModal: React.FC = () => {
   };
 
   const canExportSingle =
-    mode === 'compose' ? sceneLayers.length > 0 : Boolean(sourceBitmap && finalAlpha);
+    mode === 'compose'
+      ? sceneLayers.length > 0 || sceneTextLayers.length > 0
+      : Boolean(sourceBitmap && finalAlpha);
 
   return (
     <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 select-none">

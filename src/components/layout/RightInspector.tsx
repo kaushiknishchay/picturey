@@ -105,6 +105,26 @@ export const RightInspector: React.FC = () => {
               className="w-full accent-blue-500 cursor-pointer"
             />
           </div>
+
+          <div className="space-y-1">
+            <div className="flex justify-between text-slate-400">
+              <span>Decontaminate Edges</span>
+              <span className="font-mono text-slate-200">
+                {edgeRefine.decontaminate}%
+              </span>
+            </div>
+            <input
+              type="range"
+              min={0}
+              max={100}
+              step={5}
+              value={edgeRefine.decontaminate}
+              onChange={(e) =>
+                updateEdgeRefine({ decontaminate: Number(e.target.value) })
+              }
+              className="w-full accent-blue-500 cursor-pointer"
+            />
+          </div>
         </section>
 
         <div className="h-px bg-slate-800" />

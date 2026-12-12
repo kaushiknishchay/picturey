@@ -68,6 +68,7 @@ export type ActiveTool =
   | 'smart_click'
   | 'box_select'
   | 'polygon_select'
+  | 'magic_erase'
   | 'brush_restore'
   | 'brush_erase'
   | 'hand';
@@ -116,6 +117,7 @@ export interface DropShadowSettings {
 export interface EdgeRefineSettings {
   expandContract: number; // -15..15 px
   feather: number; // 0..20 px
+  decontaminate: number; // 0..100 %
 }
 
 export interface StyleSettings {
@@ -162,7 +164,15 @@ export interface CutoutItem {
   sourceGranularity: 0 | 1 | 2;
 }
 
-export type SceneAspectPreset = 'original' | '1:1' | '4:5' | '16:9';
+export type SceneAspectPreset =
+  | 'original'
+  | '1:1'
+  | '4:5'
+  | '16:9'
+  | '9:16'
+  | 'yt_thumb';
+
+export type LayerBlendMode = 'source-over' | 'multiply' | 'screen' | 'overlay';
 
 export interface SceneLayer {
   id: string;
@@ -174,6 +184,22 @@ export interface SceneLayer {
   scaleY: number;
   rotation: number; // radians
   flipH: boolean;
+  opacity: number; // 0..1
+  blendMode: LayerBlendMode;
+  zIndex: number;
+  visible: boolean;
+}
+
+export interface SceneTextLayer {
+  id: string;
+  text: string;
+  x: number;
+  y: number;
+  fontSize: number;
+  color: string;
+  fontWeight: 'normal' | 'bold';
+  rotation: number;
+  opacity: number;
   zIndex: number;
   visible: boolean;
 }

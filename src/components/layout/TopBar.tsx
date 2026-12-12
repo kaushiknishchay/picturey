@@ -3,6 +3,7 @@ import {
   Cpu,
   Download,
   FolderOpen,
+  Images,
   Layers,
   PanelRight,
   Redo2,
@@ -37,6 +38,7 @@ export const TopBar: React.FC = () => {
     redo,
     setInspectorOpen,
     setExportModalOpen,
+    setBatchModalOpen,
   } = useEditorStore();
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -79,6 +81,15 @@ export const TopBar: React.FC = () => {
         >
           <FolderOpen className="w-3.5 h-3.5 text-blue-400" />
           <span className="hidden sm:inline">Open Image</span>
+        </button>
+
+        <button
+          onClick={() => setBatchModalOpen(true)}
+          className="flex items-center gap-1.5 px-2 sm:px-2.5 py-1.5 rounded-md text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition-colors cursor-pointer"
+          title="Batch process multiple images"
+        >
+          <Images className="w-3.5 h-3.5 text-emerald-400" />
+          <span className="hidden md:inline">Batch</span>
         </button>
 
         {sourceBitmap && (

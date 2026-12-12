@@ -603,3 +603,80 @@ export function selectBestPolygonMaskIndex(
 
   return bestIdx;
 }
+
+/**
+ * Flood-fills connected pixels from (startX, startY) whose RGB distance from the seed
+ * is within `tolerance` (0..100), erasing them in `manualDelta`.
+ */
+export function magicEraseFloodFill(
+  rgbData: Uint8ClampedArray,
+  aiAlpha: Uint8ClampedArray | null,
+  manualDelta: Int16Array,
+  width: number,
+  height: number,
+  startX: number,
+  startY: number,
+  tolerance: number
+): number {
+  const sx = Math.min(width - 1, Math.max(0, Math.floor(startX)));
+  const sy = Math.min(height - 1, Math.max(0, Math.floor(startY)));
+  const startIdx = sy * width + sx;
+  const startBase = aiAlpha ? aiAlpha[startIdx] : 0;
+  if (startBase + manualDelta[startIdx] <= 0) return 0;
+
+  const p0 = startIdx * 4;
+  const r0 = rgbData[p0];
+  const g0 = rgbData[p0 + 1];
+  const b0 = rgbData[p0 + 2];
+
+  // Map tolerance (5..80) to squared Euclidean RGB distance
+  const maxDist = tolerance * 2.2;
+  const maxDistSq = maxDist * maxDist;
+
+  const visited = new Uint8Array(width * height);
+  const queue = new Int32Array(width * height);
+  let head = 0;
+  let tail = 0;
+
+  queue[tail++] = startIdx;
+  visited[startIdx] = 1;
+  let erasedCount = 0;
+
+  while (head < tail) {
+    const idx = queue[head++];
+    const base = aiAlpha ? aiAlpha[idx] : 0;
+    if (base + manualDelta[idx] <= 0) continue;
+
+    const p = idx * 4;
+    const dr = rgbData[p] - r0;
+    const dg = rgbData[p + 1] - g0;
+    const db = rgbData[p + 2] - b0;
+    const distSq = dr * dr + dg * dg + db * db;
+    if (distSq > maxDistSq) continue;
+
+    manualDelta[idx] = -base;
+    erasedCount++;
+
+    const x = idx % width;
+    const y = (idx - x) / width;
+
+    if (x > 0 && !visited[idx - 1]) {
+      visited[idx - 1] = 1;
+      queue[tail++] = idx - 1;
+    }
+    if (x < width - 1 && !visited[idx + 1]) {
+      visited[idx + 1] = 1;
+      queue[tail++] = idx + 1;
+    }
+    if (y > 0 && !visited[idx - width]) {
+      visited[idx - width] = 1;
+      queue[tail++] = idx - width;
+    }
+    if (y < height - 1 && !visited[idx + width]) {
+      visited[idx + width] = 1;
+      queue[tail++] = idx + width;
+    }
+  }
+
+  return erasedCount;
+}

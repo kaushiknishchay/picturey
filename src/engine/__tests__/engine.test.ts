@@ -5,6 +5,7 @@ import {
   computeMaskBoundingBox,
   getPolygonInteriorPoint,
   isPointInPolygon,
+  magicEraseFloodFill,
   selectWholeObjectMaskIndex,
   sortMasksByArea,
   upsampleSamLogitsToNative,
@@ -135,6 +136,29 @@ describe('maskProcessor', () => {
     const polyMask = new Uint8ClampedArray([255, 0, 128, 0]);
     const constrained = applyPolygonConstraint(alpha, polyMask);
     expect(Array.from(constrained)).toEqual([255, 0, 128, 0]);
+  });
+
+  test('magicEraseFloodFill erases connected matching color pixels only', () => {
+    // 3x3 image: top row & middle-left are white (255,255,255), rest are black (0,0,0)
+    const w = 3;
+    const h = 3;
+    const rgb = new Uint8ClampedArray(w * h * 4);
+    const ai = new Uint8ClampedArray(w * h).fill(255);
+    const delta = new Int16Array(w * h);
+
+    const whiteIndices = [0, 1, 2, 3];
+    for (const idx of whiteIndices) {
+      rgb[idx * 4] = 255;
+      rgb[idx * 4 + 1] = 255;
+      rgb[idx * 4 + 2] = 255;
+      rgb[idx * 4 + 3] = 255;
+    }
+
+    const erased = magicEraseFloodFill(rgb, ai, delta, w, h, 0, 0, 20);
+    expect(erased).toBe(4);
+    expect(delta[0]).toBe(-255);
+    expect(delta[3]).toBe(-255);
+    expect(delta[4]).toBe(0);
   });
 });
 

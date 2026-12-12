@@ -9,7 +9,7 @@ import {
   ZoomOut,
 } from 'lucide-react';
 import { renderStyledCutout } from '../../engine/compositor';
-import { paintBrushDab } from '../../engine/maskProcessor';
+import { magicEraseFloodFill, paintBrushDab } from '../../engine/maskProcessor';
 import { useEditorStore } from '../../store/useEditorStore';
 import type { PromptBox } from '../../types/editor';
 import { isSupportedImageFile } from '../../utils/imageLoader';
@@ -33,6 +33,7 @@ export const SegmentationCanvas: React.FC = () => {
     pointLabelMode,
     brushSize,
     brushHardness,
+    magicTolerance,
     promptPoints,
     promptBox,
     promptPolygon,
@@ -413,6 +414,29 @@ export const SegmentationCanvas: React.FC = () => {
       polyDragStartCountRef.current = polyPoints.length;
       polyLastPtRef.current = pt;
       setPolyPoints((prev) => [...prev, { x: pt.x, y: pt.y }]);
+    } else if (activeTool === 'magic_erase') {
+      const c = document.createElement('canvas');
+      c.width = workWidth;
+      c.height = workHeight;
+      const ctx = c.getContext('2d');
+      if (!ctx) return;
+      ctx.drawImage(workBitmap, 0, 0, workWidth, workHeight);
+      const rgbData = ctx.getImageData(0, 0, workWidth, workHeight).data;
+      pushHistorySnapshot();
+      const delta = manualDelta
+        ? new Int16Array(manualDelta)
+        : new Int16Array(workWidth * workHeight);
+      magicEraseFloodFill(
+        rgbData,
+        aiAlpha,
+        delta,
+        workWidth,
+        workHeight,
+        pt.x,
+        pt.y,
+        magicTolerance
+      );
+      commitManualDelta(delta);
     } else if (
       activeTool === 'brush_restore' ||
       activeTool === 'brush_erase'
@@ -672,8 +696,8 @@ export const SegmentationCanvas: React.FC = () => {
                 : 'Drop an image to start cutting'}
             </h1>
             <p className="text-xs text-slate-400 leading-relaxed mb-4">
-              Supports PNG, JPG, WebP, and HEIC/HEIF. 100% client-side AI
-              segmentation — your images never leave your device.
+              Supports PNG, JPG, WebP, and HEIC/HEIF. Drop a file, click below,
+              or press <kbd className="px-1.5 py-0.5 rounded bg-slate-800 text-slate-200 font-mono">Ctrl+V</kbd> to paste.
             </p>
             <span className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 text-xs font-semibold text-white transition-colors">
               Select Local Image

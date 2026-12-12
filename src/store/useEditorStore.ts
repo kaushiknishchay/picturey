@@ -34,6 +34,7 @@ import type {
   RawSamMasks,
   SceneAspectPreset,
   SceneLayer,
+  SceneTextLayer,
   StyleSettings,
   WorkerInboundMessage,
   WorkerOutboundMessage,
@@ -54,6 +55,7 @@ export const DEFAULT_STYLE: StyleSettings = {
   edgeRefine: {
     expandContract: 0,
     feather: 0,
+    decontaminate: 0,
   },
   outline: {
     enabled: false,
@@ -161,8 +163,10 @@ interface EditorState {
   pointLabelMode: 1 | 0;
   brushSize: number;
   brushHardness: number;
+  magicTolerance: number;
   inspectorOpen: boolean;
   exportModalOpen: boolean;
+  batchModalOpen: boolean;
   eyedropperTarget: 'outline' | 'solid_bg' | 'shadow' | null;
 
   // Segmentation State
@@ -191,6 +195,8 @@ interface EditorState {
   sceneAspect: SceneAspectPreset;
   sceneLayers: SceneLayer[];
   selectedLayerId: string | null;
+  sceneTextLayers: SceneTextLayer[];
+  selectedTextLayerId: string | null;
 
   // Actions
   initApp: () => Promise<void>;
@@ -206,14 +212,18 @@ interface EditorState {
   setPointLabelMode: (label: 1 | 0) => void;
   setBrushSize: (size: number) => void;
   setBrushHardness: (hardness: number) => void;
+  setMagicTolerance: (tol: number) => void;
   setInspectorOpen: (open: boolean) => void;
   setExportModalOpen: (open: boolean) => void;
+  setBatchModalOpen: (open: boolean) => void;
   setEyedropperTarget: (target: 'outline' | 'solid_bg' | 'shadow' | null) => void;
 
   // Prompting & Masking
   addPromptPoint: (point: PromptPoint) => void;
   setPromptBox: (box: PromptBox | null) => void;
   setPromptPolygon: (polygon: { x: number; y: number }[] | null) => void;
+  autoSelectSubject: () => void;
+  invertMask: () => void;
   requestHoverPreview: (x: number, y: number) => void;
   clearHoverPreview: () => void;
   cycleGranularity: () => void;
@@ -248,6 +258,10 @@ interface EditorState {
   bringLayerForward: (id: string) => void;
   sendLayerBackward: (id: string) => void;
   removeSceneLayer: (id: string) => void;
+  addSceneTextLayer: (text?: string) => void;
+  updateSceneTextLayer: (id: string, patch: Partial<SceneTextLayer>) => void;
+  selectSceneTextLayer: (id: string | null) => void;
+  removeSceneTextLayer: (id: string) => void;
 }
 
 function createWorker(
@@ -485,8 +499,10 @@ export const useEditorStore = create<EditorState>((set, get) => {
     pointLabelMode: 1,
     brushSize: 28,
     brushHardness: 80,
+    magicTolerance: 28,
     inspectorOpen: false,
     exportModalOpen: false,
+    batchModalOpen: false,
     eyedropperTarget: null,
 
     promptPoints: [],
@@ -508,6 +524,8 @@ export const useEditorStore = create<EditorState>((set, get) => {
     sceneAspect: 'original',
     sceneLayers: [],
     selectedLayerId: null,
+    sceneTextLayers: [],
+    selectedTextLayerId: null,
 
     initApp: async () => {
       const caps = await detectDeviceCapabilities();
@@ -651,8 +669,10 @@ export const useEditorStore = create<EditorState>((set, get) => {
     setPointLabelMode: (pointLabelMode) => set({ pointLabelMode }),
     setBrushSize: (brushSize) => set({ brushSize }),
     setBrushHardness: (brushHardness) => set({ brushHardness }),
+    setMagicTolerance: (magicTolerance) => set({ magicTolerance }),
     setInspectorOpen: (inspectorOpen) => set({ inspectorOpen }),
     setExportModalOpen: (exportModalOpen) => set({ exportModalOpen }),
+    setBatchModalOpen: (batchModalOpen) => set({ batchModalOpen }),
     setEyedropperTarget: (eyedropperTarget) => set({ eyedropperTarget }),
 
     pushHistorySnapshot: () => {
@@ -753,6 +773,78 @@ export const useEditorStore = create<EditorState>((set, get) => {
         requestId: reqId,
         isHover: false,
       });
+    },
+
+    autoSelectSubject: () => {
+      const state = get();
+      if (!state.embeddingReady || !state.imageId || !state.workWidth || !state.workHeight) {
+        return;
+      }
+      history.push(snapshotFromState(state));
+      const reqId = ++decodeRequestCounter;
+      latestClickRequestId = reqId;
+      const centerPt: PromptPoint = {
+        x: state.workWidth / 2,
+        y: state.workHeight / 2,
+        label: 1,
+      };
+      set({
+        promptPoints: [centerPt],
+        promptBox: null,
+        promptPolygon: null,
+        rawMasks: null,
+        workerStatus: 'decoding',
+        canUndo: history.canUndo(),
+        canRedo: history.canRedo(),
+      });
+      postToWorker({
+        type: 'DECODE_PROMPT',
+        imageId: state.imageId,
+        points: [centerPt],
+        box: null,
+        requestId: reqId,
+        isHover: false,
+      });
+    },
+
+    invertMask: () => {
+      const state = get();
+      if (!state.finalAlpha || state.workWidth === 0 || state.workHeight === 0) {
+        return;
+      }
+      history.push(snapshotFromState(state));
+      const len = state.workWidth * state.workHeight;
+      const invertedAi = new Uint8ClampedArray(len);
+      if (state.aiAlpha) {
+        for (let i = 0; i < len; i++) {
+          invertedAi[i] = 255 - state.aiAlpha[i];
+        }
+      } else {
+        invertedAi.fill(255);
+      }
+      let invertedDelta: Int16Array | null = null;
+      if (state.manualDelta) {
+        invertedDelta = new Int16Array(len);
+        for (let i = 0; i < len; i++) {
+          invertedDelta[i] = -state.manualDelta[i];
+        }
+      }
+      const finalAlpha = recomputeFinalAlpha({
+        aiAlpha: invertedAi,
+        manualDelta: invertedDelta,
+        workWidth: state.workWidth,
+        workHeight: state.workHeight,
+        style: state.style,
+      });
+      set((prev) => ({
+        aiAlpha: invertedAi,
+        manualDelta: invertedDelta,
+        finalAlpha,
+        rawMasks: null,
+        maskVersion: prev.maskVersion + 1,
+        canUndo: history.canUndo(),
+        canRedo: history.canRedo(),
+      }));
     },
 
     requestHoverPreview: (x, y) => {
@@ -1254,6 +1346,8 @@ export const useEditorStore = create<EditorState>((set, get) => {
         scaleY: 1,
         rotation: 0,
         flipH: false,
+        opacity: 1,
+        blendMode: 'source-over',
         zIndex: maxZ + 1,
         visible: true,
       };
@@ -1261,6 +1355,7 @@ export const useEditorStore = create<EditorState>((set, get) => {
       set({
         sceneLayers: [...state.sceneLayers, newLayer],
         selectedLayerId: newLayer.id,
+        selectedTextLayerId: null,
       });
     },
 
@@ -1310,6 +1405,52 @@ export const useEditorStore = create<EditorState>((set, get) => {
         sceneLayers: state.sceneLayers.filter((l) => l.id !== id),
         selectedLayerId:
           state.selectedLayerId === id ? null : state.selectedLayerId,
+      })),
+
+    addSceneTextLayer: (text = 'New Text') =>
+      set((state) => {
+        const maxZ = Math.max(
+          ...state.sceneLayers.map((l) => l.zIndex),
+          ...state.sceneTextLayers.map((t) => t.zIndex),
+          0
+        );
+        const sceneW = state.imageWidth || 1080;
+        const sceneH = state.imageHeight || 1080;
+        const t: SceneTextLayer = {
+          id: `text-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          text,
+          x: sceneW / 2,
+          y: sceneH / 2,
+          fontSize: Math.max(36, Math.round(Math.min(sceneW, sceneH) * 0.08)),
+          color: '#ffffff',
+          fontWeight: 'bold',
+          rotation: 0,
+          opacity: 1,
+          zIndex: maxZ + 1,
+          visible: true,
+        };
+        return {
+          sceneTextLayers: [...state.sceneTextLayers, t],
+          selectedTextLayerId: t.id,
+          selectedLayerId: null,
+        };
+      }),
+
+    updateSceneTextLayer: (id, patch) =>
+      set((state) => ({
+        sceneTextLayers: state.sceneTextLayers.map((t) =>
+          t.id === id ? { ...t, ...patch } : t
+        ),
+      })),
+
+    selectSceneTextLayer: (selectedTextLayerId) =>
+      set({ selectedTextLayerId, selectedLayerId: null }),
+
+    removeSceneTextLayer: (id) =>
+      set((state) => ({
+        sceneTextLayers: state.sceneTextLayers.filter((t) => t.id !== id),
+        selectedTextLayerId:
+          state.selectedTextLayerId === id ? null : state.selectedTextLayerId,
       })),
   };
 });
