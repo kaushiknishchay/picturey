@@ -10,8 +10,9 @@ export function selectWholeObjectMaskIndex(raw: RawSamMasks): 0 | 1 | 2 {
   const { logits, maskWidth, maskHeight, iouScores } = raw;
   const planeSize = maskWidth * maskHeight;
   const maxIou = Math.max(...iouScores);
-  // Accept any plausible mask (IoU >= 0.45, or within 0.35 of max if overall confidence is low)
-  const iouThreshold = Math.min(0.45, maxIou * 0.7);
+  // Only consider masks nearly as confident as the top-scoring mask (within 0.08 IoU)
+  // so we prefer whole objects over tiny sub-parts without picking low-IoU bleeding masks.
+  const iouThreshold = Math.max(0.55, maxIou - 0.08);
 
   let bestIdx: 0 | 1 | 2 = iouScores.indexOf(maxIou) as 0 | 1 | 2;
   let bestArea = -1;
@@ -87,15 +88,16 @@ export function upsampleSamLogitsToNative(
       const bot = v01 + (v11 - v01) * fx;
       const logit = top + (bot - top) * fy;
 
-      // Crisp anti-aliased threshold around logit = 0
-      // Steepness 2.5 keeps edges sharp while preserving subpixel anti-aliasing
-      if (logit >= 4) {
+      // Crisp anti-aliased threshold around logit = 0 (SAM's native boundary)
+      // Tight window [-0.5, 0.75] keeps edges razor-sharp without bleeding into neighbors
+      if (logit >= 0.75) {
         out[outRow + x] = 255;
-      } else if (logit <= -4) {
+      } else if (logit <= -0.5) {
         out[outRow + x] = 0;
       } else {
-        const prob = 1 / (1 + Math.exp(-logit * 2.5));
-        out[outRow + x] = Math.round(prob * 255);
+        const t = (logit + 0.5) / 1.25;
+        const smooth = t * t * (3 - 2 * t);
+        out[outRow + x] = Math.round(smooth * 255);
       }
     }
   }
