@@ -202,8 +202,12 @@ function createWorker(
   return w;
 }
 
-function postToWorker(msg: WorkerInboundMessage) {
-  workerInstance?.postMessage(msg);
+function postToWorker(msg: WorkerInboundMessage, transfer?: Transferable[]) {
+  if (transfer && transfer.length > 0) {
+    workerInstance?.postMessage(msg, transfer);
+  } else {
+    workerInstance?.postMessage(msg);
+  }
 }
 
 function recomputeFinalAlpha(state: {
@@ -252,24 +256,17 @@ export const useEditorStore = create<EditorState>((set, get) => {
         });
         // If an image is already loaded (e.g. user switched model), re-encode it
         if (state.sourceBitmap && state.imageId) {
-          const canvas = document.createElement('canvas');
-          canvas.width = state.imageWidth;
-          canvas.height = state.imageHeight;
-          const ctx = canvas.getContext('2d');
-          if (ctx) {
-            ctx.drawImage(state.sourceBitmap, 0, 0);
-            const imgData = ctx.getImageData(
-              0,
-              0,
-              state.imageWidth,
-              state.imageHeight
+          const imgId = state.imageId;
+          void createImageBitmap(state.sourceBitmap).then((workerBitmap) => {
+            postToWorker(
+              {
+                type: 'ENCODE_IMAGE',
+                bitmap: workerBitmap,
+                imageId: imgId,
+              },
+              [workerBitmap]
             );
-            postToWorker({
-              type: 'ENCODE_IMAGE',
-              imageData: imgData,
-              imageId: state.imageId,
-            });
-          }
+          });
         }
         break;
       case 'EMBEDDING_READY':
@@ -435,17 +432,6 @@ export const useEditorStore = create<EditorState>((set, get) => {
       const width = bitmap.width;
       const height = bitmap.height;
 
-      const canvas = document.createElement('canvas');
-      canvas.width = width;
-      canvas.height = height;
-      const ctx = canvas.getContext('2d');
-      if (!ctx) {
-        set({ isDecodingFile: false });
-        return;
-      }
-      ctx.drawImage(bitmap, 0, 0);
-      const imageData = ctx.getImageData(0, 0, width, height);
-
       history.clear();
       set({
         isDecodingFile: false,
@@ -470,7 +456,11 @@ export const useEditorStore = create<EditorState>((set, get) => {
       });
 
       if (get().workerStatus !== 'loading_model') {
-        postToWorker({ type: 'ENCODE_IMAGE', imageData, imageId });
+        const workerBitmap = await createImageBitmap(bitmap);
+        postToWorker(
+          { type: 'ENCODE_IMAGE', bitmap: workerBitmap, imageId },
+          [workerBitmap]
+        );
       }
     },
 

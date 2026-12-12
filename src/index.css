@@ -29,6 +29,25 @@
     -10px 0;
 }
 
+/* Smooth GPU-composited indeterminate progress bar */
+@keyframes indeterminate-slide {
+  0% {
+    transform: translateX(-100%) scaleX(0.45);
+  }
+  50% {
+    transform: translateX(60%) scaleX(0.65);
+  }
+  100% {
+    transform: translateX(220%) scaleX(0.45);
+  }
+}
+
+.animate-indeterminate {
+  transform-origin: left center;
+  will-change: transform;
+  animation: indeterminate-slide 1.4s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
 /* Custom subtle scrollbars */
 ::-webkit-scrollbar {
   width: 6px;

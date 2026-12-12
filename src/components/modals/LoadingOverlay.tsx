@@ -97,11 +97,11 @@ export const LoadingOverlay: React.FC = () => {
             <div className="w-full h-2.5 bg-slate-950 rounded-full overflow-hidden border border-slate-800">
               {pct !== null ? (
                 <div
-                  className="h-full bg-gradient-to-r from-blue-600 to-indigo-500 transition-all duration-200 rounded-full"
-                  style={{ width: `${pct}%` }}
+                  className="h-full w-full bg-gradient-to-r from-blue-600 to-indigo-500 origin-left transition-transform duration-150 ease-out will-change-transform rounded-full"
+                  style={{ transform: `scaleX(${pct / 100})` }}
                 />
               ) : (
-                <div className="h-full w-1/3 bg-blue-500/80 rounded-full animate-pulse" />
+                <div className="h-full w-full bg-gradient-to-r from-blue-500 to-indigo-400 rounded-full animate-indeterminate" />
               )}
             </div>
 
@@ -140,7 +140,7 @@ export const LoadingOverlay: React.FC = () => {
       <div className="fixed inset-0 z-40 bg-slate-950/45 backdrop-blur-xs flex items-center justify-center p-4 pointer-events-auto select-none">
         <div className="w-full max-w-xs bg-slate-900/95 border border-slate-700 rounded-2xl shadow-2xl p-5 flex flex-col items-center text-center gap-3">
           <div className="w-10 h-10 rounded-full bg-indigo-500/15 border border-indigo-500/30 flex items-center justify-center text-indigo-400">
-            <Loader2 className="w-5 h-5 animate-spin" />
+            <Loader2 className="w-5 h-5 animate-spin will-change-transform" />
           </div>
           <div>
             <h3 className="text-sm font-semibold text-slate-100">
@@ -155,7 +155,7 @@ export const LoadingOverlay: React.FC = () => {
             </p>
           </div>
           <div className="w-full h-1.5 bg-slate-950 rounded-full overflow-hidden border border-slate-800">
-            <div className="h-full w-2/3 bg-gradient-to-r from-indigo-500 to-blue-500 rounded-full animate-pulse" />
+            <div className="h-full w-full bg-gradient-to-r from-indigo-500 to-blue-500 rounded-full animate-indeterminate" />
           </div>
         </div>
       </div>

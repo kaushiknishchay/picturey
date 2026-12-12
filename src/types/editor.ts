@@ -183,7 +183,7 @@ export type WorkerInboundMessage =
     }
   | {
       type: 'ENCODE_IMAGE';
-      imageData: ImageData;
+      bitmap: ImageBitmap;
       imageId: string;
     }
   | {

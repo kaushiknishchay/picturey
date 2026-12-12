@@ -52,6 +52,9 @@ async function initModel(config: ModelConfig) {
   currentEmbeddings = null;
   currentImageId = null;
 
+  let lastProgressEmit = 0;
+  let lastProgressPct = -1;
+
   const progressCallback = (info: {
     status: string;
     file?: string;
@@ -59,6 +62,24 @@ async function initModel(config: ModelConfig) {
     loaded?: number;
     total?: number;
   }) => {
+    const now = performance.now();
+    const pct =
+      info.progress !== undefined ? Math.round(info.progress) : undefined;
+    const isTerminal =
+      info.status === 'done' || info.status === 'ready' || pct === 100;
+
+    // Throttle progress events to avoid flooding the main thread
+    if (
+      !isTerminal &&
+      now - lastProgressEmit < 100 &&
+      pct !== undefined &&
+      pct === lastProgressPct
+    ) {
+      return;
+    }
+    lastProgressEmit = now;
+    if (pct !== undefined) lastProgressPct = pct;
+
     postMsg({
       type: 'MODEL_PROGRESS',
       progress: {
@@ -120,20 +141,32 @@ async function initModel(config: ModelConfig) {
   }
 }
 
-async function encodeImage(imageData: ImageData, imageId: string) {
+async function encodeImage(bitmap: ImageBitmap, imageId: string) {
   if (!activeModel || !activeProcessor) {
+    bitmap.close();
     postMsg({ type: 'ERROR', message: 'Model not loaded yet.' });
     return;
   }
 
   try {
-    origWidth = imageData.width;
-    origHeight = imageData.height;
+    origWidth = bitmap.width;
+    origHeight = bitmap.height;
+
+    const offscreen = new OffscreenCanvas(origWidth, origHeight);
+    const ctx = offscreen.getContext('2d');
+    if (!ctx) {
+      bitmap.close();
+      postMsg({ type: 'ERROR', message: 'OffscreenCanvas 2D context unavailable.' });
+      return;
+    }
+    ctx.drawImage(bitmap, 0, 0);
+    bitmap.close();
+    const imageData = ctx.getImageData(0, 0, origWidth, origHeight);
 
     const rawImage = new RawImage(
       new Uint8ClampedArray(imageData.data),
-      imageData.width,
-      imageData.height,
+      origWidth,
+      origHeight,
       4
     ).rgb();
 
@@ -284,7 +317,7 @@ self.onmessage = async (event: MessageEvent<WorkerInboundMessage>) => {
       await initModel(msg.config);
       break;
     case 'ENCODE_IMAGE':
-      await encodeImage(msg.imageData, msg.imageId);
+      await encodeImage(msg.bitmap, msg.imageId);
       break;
     case 'DECODE_PROMPT':
       await decodePrompt(
