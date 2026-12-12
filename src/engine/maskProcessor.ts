@@ -542,3 +542,64 @@ export function applyPolygonConstraint(
   }
   return out;
 }
+
+/**
+ * Selects the SAM candidate mask (0, 1, or 2) that best matches the user's drawn polygon
+ * by measuring how much of the polygon's interior is selected (preferring masks that cover
+ * the center of the polygon rather than edge slivers).
+ */
+export function selectBestPolygonMaskIndex(
+  raw: RawSamMasks,
+  polygon: { x: number; y: number }[],
+  workWidth: number,
+  workHeight: number
+): 0 | 1 | 2 {
+  const { logits, maskWidth, maskHeight, reshapedWidth, reshapedHeight, inputSize } = raw;
+  const validW = (reshapedWidth / inputSize) * maskWidth;
+  const validH = (reshapedHeight / inputSize) * maskHeight;
+  const planeSize = maskWidth * maskHeight;
+
+  // Rasterize polygon directly at logit-grid resolution for O(256*256) instant scoring
+  const scaledPoly = polygon.map((p) => ({
+    x: (p.x / workWidth) * validW,
+    y: (p.y / workHeight) * validH,
+  }));
+  const polyGrid = rasterizePolygonMask(scaledPoly, maskWidth, maskHeight);
+
+  let polyArea = 0;
+  for (let i = 0; i < planeSize; i++) {
+    if (polyGrid[i] > 127) polyArea++;
+  }
+  if (polyArea === 0) return selectWholeObjectMaskIndex(raw);
+
+  const interior = getPolygonInteriorPoint(scaledPoly);
+  const cx = Math.min(maskWidth - 1, Math.max(0, Math.round(interior.x)));
+  const cy = Math.min(maskHeight - 1, Math.max(0, Math.round(interior.y)));
+  const centerIdx = cy * maskWidth + cx;
+
+  let bestIdx: 0 | 1 | 2 = 2;
+  let bestScore = -Infinity;
+
+  for (let m = 0 as 0 | 1 | 2; m < 3; m = (m + 1) as 0 | 1 | 2) {
+    const offset = m * planeSize;
+    let insideHits = 0;
+    let outsideHits = 0;
+    for (let i = 0; i < planeSize; i++) {
+      if (logits[offset + i] > 0) {
+        if (polyGrid[i] > 127) insideHits++;
+        else outsideHits++;
+      }
+    }
+    const recall = insideHits / polyArea;
+    const precision = insideHits / Math.max(1, insideHits + outsideHits);
+    const centerBonus = logits[offset + centerIdx] > 0 ? 0.35 : 0;
+    // F1-like score weighted toward filling the polygon interior + hitting center
+    const score = (2 * precision * recall) / Math.max(1e-6, precision + recall) + centerBonus;
+    if (score > bestScore) {
+      bestScore = score;
+      bestIdx = m;
+    }
+  }
+
+  return bestIdx;
+}

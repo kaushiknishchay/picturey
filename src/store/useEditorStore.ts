@@ -3,8 +3,8 @@ import {
   applyPolygonConstraint,
   composeFinalAlpha,
   computeMaskBoundingBox,
-  getPolygonInteriorPoint,
   rasterizePolygonMask,
+  selectBestPolygonMaskIndex,
   selectWholeObjectMaskIndex,
   sortMasksByArea,
   upscaleManualDelta,
@@ -372,7 +372,14 @@ export const useEditorStore = create<EditorState>((set, get) => {
           if (msg.requestId < latestClickRequestId) return;
           // Pick whole-object mask on first prompt, or keep user's chosen granularity
           let gran = state.granularity;
-          if (state.promptPoints.length <= 1 && !state.rawMasks) {
+          if (state.promptPolygon && state.promptPolygon.length >= 3) {
+            gran = selectBestPolygonMaskIndex(
+              raw,
+              state.promptPolygon,
+              state.workWidth,
+              state.workHeight
+            );
+          } else if (state.promptPoints.length <= 1 && !state.rawMasks) {
             gran = selectWholeObjectMaskIndex(raw);
           }
           let aiAlpha = upsampleSamLogitsToNative(
@@ -706,11 +713,9 @@ export const useEditorStore = create<EditorState>((set, get) => {
       }
 
       const box: PromptBox = { x1, y1, x2, y2 };
-      const interior = getPolygonInteriorPoint(polygon);
-      const pts: PromptPoint[] = [{ x: interior.x, y: interior.y, label: 1 }];
 
       set({
-        promptPoints: pts,
+        promptPoints: [],
         promptBox: box,
         promptPolygon: polygon,
         rawMasks: null,
@@ -722,7 +727,7 @@ export const useEditorStore = create<EditorState>((set, get) => {
       postToWorker({
         type: 'DECODE_PROMPT',
         imageId: state.imageId,
-        points: pts,
+        points: [],
         box,
         requestId: reqId,
         isHover: false,
