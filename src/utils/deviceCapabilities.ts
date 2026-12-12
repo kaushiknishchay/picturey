@@ -71,9 +71,9 @@ export function resolveModelConfig(
   const device: InferenceDevice = capabilities.hasWebGPU ? 'webgpu' : 'wasm';
   const entry = MODEL_CATALOG[tier];
 
-  // Use fp16 on WebGPU for speed/memory efficiency, q8 on WASM for Lite, fp32/fp16 fallback
+  // Use fp32 on WebGPU to avoid fp16 NaN/precision bugs in SAM2 decoders, q8 on WASM for Lite
   const dtype: ModelConfig['dtype'] =
-    device === 'webgpu' ? 'fp16' : tier === 'lite' ? 'q8' : 'fp16';
+    device === 'webgpu' ? 'fp32' : tier === 'lite' ? 'q8' : 'fp32';
 
   return {
     tier,

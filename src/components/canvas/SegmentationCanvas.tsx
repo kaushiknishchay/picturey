@@ -169,6 +169,17 @@ export const SegmentationCanvas: React.FC = () => {
       styledCanvasRef.current = null;
       return;
     }
+    let hasPixels = false;
+    for (let i = 0; i < finalAlpha.length; i++) {
+      if (finalAlpha[i] > 0) {
+        hasPixels = true;
+        break;
+      }
+    }
+    if (!hasPixels) {
+      styledCanvasRef.current = null;
+      return;
+    }
     styledCanvasRef.current = renderStyledCutout(
       workBitmap,
       finalAlpha,
