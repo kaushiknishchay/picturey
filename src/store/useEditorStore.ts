@@ -359,14 +359,24 @@ export const useEditorStore = create<EditorState>((set, get) => {
 
         if (msg.isHover) {
           if (msg.requestId < latestHoverRequestId) return;
-          // Prefer whole-object mask among plausible IoU candidates
-          const bestIdx = selectWholeObjectMaskIndex(raw);
-          const hoverMask = upsampleSamLogitsToNative(
+          const gran =
+            state.promptPoints.length > 0 || state.rawMasks
+              ? state.granularity
+              : selectWholeObjectMaskIndex(raw);
+          let hoverMask = upsampleSamLogitsToNative(
             raw,
-            bestIdx,
+            gran,
             state.workWidth,
             state.workHeight
           );
+          if (state.promptPolygon && state.promptPolygon.length >= 3) {
+            const polyMask = rasterizePolygonMask(
+              state.promptPolygon,
+              state.workWidth,
+              state.workHeight
+            );
+            hoverMask = applyPolygonConstraint(hoverMask, polyMask);
+          }
           set({ hoverAlpha: hoverMask });
         } else {
           if (msg.requestId < latestClickRequestId) return;
@@ -750,9 +760,7 @@ export const useEditorStore = create<EditorState>((set, get) => {
       if (
         !state.embeddingReady ||
         !state.imageId ||
-        state.activeTool !== 'smart_click' ||
-        state.promptPoints.length > 0 ||
-        state.promptBox !== null
+        state.activeTool !== 'smart_click'
       ) {
         return;
       }
@@ -761,8 +769,11 @@ export const useEditorStore = create<EditorState>((set, get) => {
       postToWorker({
         type: 'DECODE_PROMPT',
         imageId: state.imageId,
-        points: [{ x, y, label: 1 }],
-        box: null,
+        points: [
+          ...state.promptPoints,
+          { x, y, label: state.pointLabelMode },
+        ],
+        box: state.promptBox,
         requestId: reqId,
         isHover: true,
       });

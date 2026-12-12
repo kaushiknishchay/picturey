@@ -255,6 +255,9 @@ export const SegmentationCanvas: React.FC = () => {
         ctx.restore();
       }
       ctx.drawImage(styledCanvasRef.current, 0, 0);
+      if (hoverOverlayCanvasRef.current) {
+        ctx.drawImage(hoverOverlayCanvasRef.current, 0, 0);
+      }
     } else {
       ctx.drawImage(workBitmap, 0, 0);
       if (!showOriginal && hoverOverlayCanvasRef.current) {
@@ -538,13 +541,11 @@ export const SegmentationCanvas: React.FC = () => {
       return;
     }
 
-    // Hover preview debounce (~30ms) - mouse only
+    // Hover preview debounce (~30ms) - mouse only, works before & after adding points
     if (
       e.pointerType === 'mouse' &&
       activeTool === 'smart_click' &&
       embeddingReady &&
-      promptPoints.length === 0 &&
-      !promptBox &&
       pt.x >= 0 &&
       pt.x <= workWidth &&
       pt.y >= 0 &&
