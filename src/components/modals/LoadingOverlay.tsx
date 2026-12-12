@@ -57,7 +57,7 @@ export const LoadingOverlay: React.FC = () => {
             </div>
             <div>
               <h2 className="text-sm font-semibold text-slate-100">
-                Preparing LocalCut AI Engine
+                Preparing Picturey AI Engine
               </h2>
               <div className="flex items-center gap-2 mt-1">
                 {activeModelConfig && (

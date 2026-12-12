@@ -61,7 +61,7 @@ export const TopBar: React.FC = () => {
             <Scissors className="w-4 h-4" />
           </div>
           <span className="font-semibold text-sm tracking-tight text-slate-100 hidden md:inline">
-            LocalCut Studio
+            Picturey
           </span>
         </div>
 

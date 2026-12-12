@@ -4,6 +4,7 @@ import tailwindcss from '@tailwindcss/vite';
 import { VitePWA } from 'vite-plugin-pwa';
 
 export default defineConfig({
+  base: process.env.GITHUB_PAGES === 'true' ? '/picturey/' : '/',
   plugins: [
     react(),
     tailwindcss(),
@@ -11,8 +12,8 @@ export default defineConfig({
       registerType: 'autoUpdate',
       includeAssets: ['icon.svg'],
       manifest: {
-        name: 'LocalCut Studio',
-        short_name: 'LocalCut',
+        name: 'Picturey',
+        short_name: 'Picturey',
         description:
           '100% client-side, offline-capable AI image segmentation, cutout refinement, sticker outline, and scene composition studio.',
         theme_color: '#0f172a',
