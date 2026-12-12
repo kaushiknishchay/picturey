@@ -104,18 +104,16 @@ async function initModel(config: ModelConfig) {
     });
 
     const loadModel = async (cfg: ModelConfig): Promise<SamModel | Sam2Model> => {
-      if (cfg.tier === 'hd') {
-        return (await Sam2Model.from_pretrained(cfg.modelId, {
-          dtype: cfg.dtype,
-          device: cfg.device,
-          progress_callback: progressCallback,
-        })) as Sam2Model;
-      }
-      return (await SamModel.from_pretrained(cfg.modelId, {
+      const opts = {
         dtype: cfg.dtype,
         device: cfg.device,
         progress_callback: progressCallback,
-      })) as SamModel;
+        session_options: { logSeverityLevel: 3 as const },
+      };
+      if (cfg.tier === 'hd') {
+        return (await Sam2Model.from_pretrained(cfg.modelId, opts)) as Sam2Model;
+      }
+      return (await SamModel.from_pretrained(cfg.modelId, opts)) as SamModel;
     };
 
     try {
