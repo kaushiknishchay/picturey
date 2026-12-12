@@ -25,6 +25,8 @@ export const SegmentationCanvas: React.FC = () => {
     brushHardness,
     promptPoints,
     promptBox,
+    granularity,
+    rawMasks,
     hoverAlpha,
     aiAlpha,
     manualDelta,
@@ -34,6 +36,7 @@ export const SegmentationCanvas: React.FC = () => {
     eyedropperTarget,
     loadImageFile,
     setPointLabelMode,
+    setGranularity,
     addPromptPoint,
     setPromptBox,
     requestHoverPreview,
@@ -643,32 +646,68 @@ export const SegmentationCanvas: React.FC = () => {
         </div>
       )}
 
-      {/* Touch-friendly Include (+) / Exclude (-) Toggle for Smart Click */}
-      {workBitmap && activeTool === 'smart_click' && !eyedropperTarget && (
+      {/* Top Floating Selection Controls (Include/Exclude + Selection Scope) */}
+      {workBitmap && !eyedropperTarget && (activeTool === 'smart_click' || rawMasks) && (
         <div
           onPointerDown={(e) => e.stopPropagation()}
-          className="absolute top-3 left-1/2 -translate-x-1/2 z-10 flex items-center bg-slate-900/90 border border-slate-700 rounded-full p-0.5 shadow-lg text-xs"
+          className="absolute top-3 left-1/2 -translate-x-1/2 z-10 max-w-[94vw] overflow-x-auto flex items-center gap-1.5 bg-slate-900/90 border border-slate-700 rounded-full p-1 shadow-lg text-xs whitespace-nowrap"
         >
-          <button
-            onClick={() => setPointLabelMode(1)}
-            className={`px-3 py-1 rounded-full font-medium transition-colors cursor-pointer ${
-              pointLabelMode === 1
-                ? 'bg-emerald-600 text-white'
-                : 'text-slate-300 hover:text-white'
-            }`}
-          >
-            + Include
-          </button>
-          <button
-            onClick={() => setPointLabelMode(0)}
-            className={`px-3 py-1 rounded-full font-medium transition-colors cursor-pointer ${
-              pointLabelMode === 0
-                ? 'bg-red-600 text-white'
-                : 'text-slate-300 hover:text-white'
-            }`}
-          >
-            − Exclude
-          </button>
+          {activeTool === 'smart_click' && (
+            <div className="flex items-center">
+              <button
+                onClick={() => setPointLabelMode(1)}
+                className={`px-2.5 sm:px-3 py-1 rounded-full font-medium transition-colors cursor-pointer ${
+                  pointLabelMode === 1
+                    ? 'bg-emerald-600 text-white'
+                    : 'text-slate-300 hover:text-white'
+                }`}
+              >
+                + Include
+              </button>
+              <button
+                onClick={() => setPointLabelMode(0)}
+                className={`px-2.5 sm:px-3 py-1 rounded-full font-medium transition-colors cursor-pointer ${
+                  pointLabelMode === 0
+                    ? 'bg-red-600 text-white'
+                    : 'text-slate-300 hover:text-white'
+                }`}
+              >
+                − Exclude
+              </button>
+            </div>
+          )}
+
+          {activeTool === 'smart_click' && rawMasks && (
+            <div className="w-px h-4 bg-slate-700 mx-0.5" />
+          )}
+
+          {rawMasks && (
+            <div className="flex items-center gap-0.5 pr-0.5">
+              <span className="text-[11px] text-slate-400 pl-1.5 pr-1 hidden sm:inline">
+                Scope:
+              </span>
+              {(
+                [
+                  [0, 'Part'],
+                  [1, 'Object'],
+                  [2, 'Full'],
+                ] as const
+              ).map(([idx, label]) => (
+                <button
+                  key={idx}
+                  onClick={() => setGranularity(idx)}
+                  title={`Select ${label} level`}
+                  className={`px-2.5 py-1 rounded-full font-medium transition-colors cursor-pointer ${
+                    granularity === idx
+                      ? 'bg-blue-600 text-white'
+                      : 'text-slate-300 hover:text-white hover:bg-slate-800'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          )}
         </div>
       )}
 
