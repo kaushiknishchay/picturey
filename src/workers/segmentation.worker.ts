@@ -73,7 +73,11 @@ async function initModel(config: ModelConfig) {
   activeProcessor = null;
 
   let lastProgressEmit = 0;
-  let lastProgressPct = -1;
+  let maxOverallPct = 0;
+  const fileMap = new Map<
+    string,
+    { loaded: number; total: number; progress: number; done: boolean }
+  >();
 
   const progressCallback = (info: {
     status: string;
@@ -82,32 +86,84 @@ async function initModel(config: ModelConfig) {
     loaded?: number;
     total?: number;
   }) => {
-    const now = performance.now();
-    const pct =
-      info.progress !== undefined ? Math.round(info.progress) : undefined;
-    const isTerminal =
-      info.status === 'done' || info.status === 'ready' || pct === 100;
+    const fileKey = info.file || 'model';
+    const existing = fileMap.get(fileKey) ?? {
+      loaded: 0,
+      total: 0,
+      progress: 0,
+      done: false,
+    };
 
-    // Throttle progress events to avoid flooding the main thread
-    if (
-      !isTerminal &&
-      now - lastProgressEmit < 100 &&
-      pct !== undefined &&
-      pct === lastProgressPct
-    ) {
+    if (info.status === 'done') {
+      existing.done = true;
+      existing.progress = 100;
+      if (existing.total > 0) existing.loaded = existing.total;
+    } else if (info.status === 'progress') {
+      if (typeof info.loaded === 'number') existing.loaded = info.loaded;
+      if (typeof info.total === 'number' && info.total > 0) {
+        existing.total = info.total;
+      }
+      if (typeof info.progress === 'number') {
+        existing.progress = Math.min(100, Math.max(0, info.progress));
+      } else if (existing.total > 0) {
+        existing.progress = Math.min(
+          100,
+          Math.round((existing.loaded / existing.total) * 100)
+        );
+      }
+    }
+    fileMap.set(fileKey, existing);
+
+    // Compute aggregate byte-weighted progress across all tracked files
+    let totalBytes = 0;
+    let loadedBytes = 0;
+    let pctSum = 0;
+    let pctCount = 0;
+    for (const entry of fileMap.values()) {
+      if (entry.total > 0) {
+        totalBytes += entry.total;
+        loadedBytes += entry.done ? entry.total : entry.loaded;
+      }
+      pctSum += entry.progress;
+      pctCount++;
+    }
+
+    const rawOverall =
+      totalBytes > 0
+        ? (loadedBytes / totalBytes) * 100
+        : pctCount > 0
+          ? pctSum / pctCount
+          : 0;
+    // Keep overall progress monotonic unless all files are done
+    const allDone =
+      fileMap.size > 0 && Array.from(fileMap.values()).every((e) => e.done);
+    const overallPct = allDone
+      ? 100
+      : Math.max(maxOverallPct, Math.min(99, Math.round(rawOverall)));
+    maxOverallPct = overallPct;
+
+    const now = performance.now();
+    const isTerminal = info.status === 'done' || info.status === 'ready';
+    if (!isTerminal && now - lastProgressEmit < 100) {
       return;
     }
     lastProgressEmit = now;
-    if (pct !== undefined) lastProgressPct = pct;
+
+    const files = Array.from(fileMap.entries()).map(([f, e]) => ({
+      file: f.split('/').pop() || f,
+      progress: Math.round(e.progress),
+      done: e.done,
+    }));
 
     postMsg({
       type: 'MODEL_PROGRESS',
       progress: {
         status: info.status,
         file: info.file,
-        progress: info.progress,
-        loaded: info.loaded,
-        total: info.total,
+        progress: overallPct,
+        loaded: totalBytes > 0 ? loadedBytes : undefined,
+        total: totalBytes > 0 ? totalBytes : undefined,
+        files,
       },
     });
   };

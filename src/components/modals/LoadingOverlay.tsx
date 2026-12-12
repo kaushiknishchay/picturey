@@ -1,5 +1,12 @@
 import React, { useEffect, useState } from 'react';
-import { Cpu, Loader2, Scissors, ShieldCheck, X } from 'lucide-react';
+import {
+  CheckCircle2,
+  Cpu,
+  Loader2,
+  Scissors,
+  ShieldCheck,
+  X,
+} from 'lucide-react';
 import { useEditorStore } from '../../store/useEditorStore';
 
 function formatBytesMB(bytes?: number): string | null {
@@ -36,9 +43,9 @@ export const LoadingOverlay: React.FC = () => {
         : null;
     const loadedMB = formatBytesMB(modelProgress?.loaded);
     const totalMB = formatBytesMB(modelProgress?.total);
-    const fileName = modelProgress?.file
-      ? modelProgress.file.split('/').pop()
-      : null;
+    const trackedFiles = (modelProgress?.files ?? []).filter(
+      (f) => f.file.endsWith('.onnx') || !f.done
+    );
 
     return (
       <div className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-md flex items-center justify-center p-4 select-none">
@@ -81,12 +88,12 @@ export const LoadingOverlay: React.FC = () => {
             </div>
           </div>
 
-          {/* Progress Bar */}
+          {/* Aggregate Monotonic Progress Bar */}
           <div className="space-y-2">
             <div className="flex items-center justify-between text-xs">
-              <span className="text-slate-300 truncate max-w-[230px]">
-                {fileName
-                  ? `Downloading ${fileName}`
+              <span className="text-slate-300">
+                {pct !== null
+                  ? 'Downloading & caching AI weights...'
                   : modelProgress?.status || 'Initializing runtime...'}
               </span>
               <span className="font-mono text-blue-400 font-semibold">
@@ -115,6 +122,27 @@ export const LoadingOverlay: React.FC = () => {
                 <span className="text-indigo-400">Image queued</span>
               )}
             </div>
+
+            {/* Per-file breakdown */}
+            {trackedFiles.length > 0 && (
+              <div className="pt-2 space-y-1.5 max-h-28 overflow-y-auto">
+                {trackedFiles.map((f) => (
+                  <div
+                    key={f.file}
+                    className="flex items-center justify-between gap-2 text-[11px] bg-slate-950/60 border border-slate-800/80 rounded-lg px-2.5 py-1"
+                  >
+                    <span className="truncate text-slate-300">{f.file}</span>
+                    <span className="shrink-0 flex items-center gap-1 font-mono text-slate-400">
+                      {f.done ? (
+                        <CheckCircle2 className="w-3 h-3 text-emerald-400" />
+                      ) : (
+                        `${f.progress}%`
+                      )}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
 
           <div className="flex items-center justify-between pt-2 border-t border-slate-800/80 text-[11px] text-slate-400">

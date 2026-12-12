@@ -41,12 +41,19 @@ export interface AppError {
   technicalDetails?: string;
 }
 
+export interface ModelFileProgress {
+  file: string;
+  progress: number;
+  done: boolean;
+}
+
 export interface ModelProgress {
   status: string;
   file?: string;
-  progress?: number; // 0..100
+  progress?: number; // 0..100 overall monotonic progress
   loaded?: number;
   total?: number;
+  files?: ModelFileProgress[];
 }
 
 export interface PromptPoint {
