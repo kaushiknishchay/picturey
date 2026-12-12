@@ -50,6 +50,15 @@ import { decodeImageFileToBitmap } from '../utils/imageLoader';
 
 const history = new HistoryManager();
 const MAX_WORK_DIM = 1440;
+const ONBOARDED_KEY = 'picturey_onboarded';
+
+function getInitialOnboarded(): boolean {
+  try {
+    return localStorage.getItem(ONBOARDED_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
 
 export const DEFAULT_STYLE: StyleSettings = {
   edgeRefine: {
@@ -137,7 +146,8 @@ function buildFriendlyError(
 }
 
 interface EditorState {
-  // Capabilities & Worker
+  // Onboarding & Capabilities & Worker
+  hasStarted: boolean;
   capabilities: DeviceCapabilities | null;
   requestedTier: ModelTier;
   activeModelConfig: ModelConfig | null;
@@ -199,6 +209,7 @@ interface EditorState {
   selectedTextLayerId: string | null;
 
   // Actions
+  startApp: () => Promise<void>;
   initApp: () => Promise<void>;
   setModelTier: (tier: ModelTier) => void;
   clearError: () => void;
@@ -476,6 +487,7 @@ export const useEditorStore = create<EditorState>((set, get) => {
   };
 
   return {
+    hasStarted: getInitialOnboarded(),
     capabilities: null,
     requestedTier: getSavedModelTier(),
     activeModelConfig: null,
@@ -527,7 +539,18 @@ export const useEditorStore = create<EditorState>((set, get) => {
     sceneTextLayers: [],
     selectedTextLayerId: null,
 
+    startApp: async () => {
+      try {
+        localStorage.setItem(ONBOARDED_KEY, '1');
+      } catch {
+        // ignore storage errors
+      }
+      set({ hasStarted: true });
+      await get().initApp();
+    },
+
     initApp: async () => {
+      if (workerInstance) return;
       const caps = await detectDeviceCapabilities();
       const savedTier = getSavedModelTier();
       set({ capabilities: caps });

@@ -9,14 +9,18 @@ import { BatchModal } from './components/modals/BatchModal';
 import { ErrorModal } from './components/modals/ErrorModal';
 import { ExportModal } from './components/modals/ExportModal';
 import { LoadingOverlay } from './components/modals/LoadingOverlay';
+import { WelcomeScreen } from './components/modals/WelcomeScreen';
 import { useEditorStore } from './store/useEditorStore';
 
 export function App() {
-  const { initApp, mode, undo, redo, loadImageFile } = useEditorStore();
+  const { hasStarted, startApp, initApp, mode, undo, redo, loadImageFile } =
+    useEditorStore();
 
   useEffect(() => {
-    void initApp();
-  }, [initApp]);
+    if (hasStarted) {
+      void initApp();
+    }
+  }, [hasStarted, initApp]);
 
   // Global keyboard shortcuts for Undo/Redo & Ctrl+V clipboard image paste
   useEffect(() => {
@@ -41,7 +45,11 @@ export function App() {
           const file = item.getAsFile();
           if (file) {
             e.preventDefault();
-            void loadImageFile(file);
+            if (!useEditorStore.getState().hasStarted) {
+              void startApp().then(() => loadImageFile(file));
+            } else {
+              void loadImageFile(file);
+            }
             break;
           }
         }
@@ -53,7 +61,7 @@ export function App() {
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('paste', onPaste);
     };
-  }, [undo, redo, loadImageFile]);
+  }, [undo, redo, loadImageFile, startApp]);
 
   return (
     <div className="h-[100dvh] w-screen flex flex-col bg-slate-950 text-slate-100 overflow-hidden">
@@ -76,6 +84,7 @@ export function App() {
       <BatchModal />
       <LoadingOverlay />
       <ErrorModal />
+      <WelcomeScreen />
     </div>
   );
 }

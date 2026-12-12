@@ -7,12 +7,72 @@
       content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover"
     />
     <meta name="theme-color" content="#0f172a" />
+    <meta name="robots" content="index, follow" />
+    <title>Picturey — Free Offline AI Background Remover, Cutout & Sticker Studio</title>
     <meta
       name="description"
-      content="Picturey — 100% client-side, offline-capable AI image segmentation, cutout refinement, sticker outline, and scene composition studio."
+      content="Remove backgrounds, cut out objects, add smooth sticker outlines, and compose scenes 100% locally in your browser. Zero uploads, zero watermarks, 1:1 native resolution, HEIC support, and offline PWA."
     />
+    <meta
+      name="keywords"
+      content="background remover, free background remover, offline image segmentation, cutout studio, sticker maker, transparent png, heic to png, webgpu ai, localcut, picturey"
+    />
+    <link rel="canonical" href="https://kaushiknishchay.github.io/picturey/" />
+
+    <!-- Open Graph -->
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="Picturey" />
+    <meta
+      property="og:title"
+      content="Picturey — Free Offline AI Background Remover & Cutout Studio"
+    />
+    <meta
+      property="og:description"
+      content="100% client-side AI image segmentation, sticker outlines, edge decontamination, and scene composition. Zero server uploads, full native resolution."
+    />
+    <meta property="og:url" content="https://kaushiknishchay.github.io/picturey/" />
+    <meta property="og:image" content="https://kaushiknishchay.github.io/picturey/icon.svg" />
+
+    <!-- Twitter Card -->
+    <meta name="twitter:card" content="summary" />
+    <meta
+      name="twitter:title"
+      content="Picturey — Free Offline AI Background Remover & Cutout Studio"
+    />
+    <meta
+      name="twitter:description"
+      content="Cut out objects, refine hair & edges, add sticker outlines, and compose scenes 100% on-device with zero limits."
+    />
+    <meta name="twitter:image" content="https://kaushiknishchay.github.io/picturey/icon.svg" />
+
+    <!-- Structured Data -->
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@type": "WebApplication",
+        "name": "Picturey",
+        "url": "https://kaushiknishchay.github.io/picturey/",
+        "description": "100% client-side, offline-capable AI image segmentation, cutout refinement, sticker outline, and scene composition studio.",
+        "applicationCategory": "PhotoApplication",
+        "operatingSystem": "Any",
+        "browserRequirements": "Requires modern browser with WebAssembly or WebGPU",
+        "offers": {
+          "@type": "Offer",
+          "price": "0",
+          "priceCurrency": "USD"
+        },
+        "featureList": [
+          "100% client-side AI background removal (WebGPU & WASM)",
+          "1:1 native resolution export (PNG, WebP, JPG, Batch ZIP)",
+          "HEIC and HEIF photo decoding",
+          "Smart Click, Box, Polygon, Magic Eraser, and Paint/Erase Brush",
+          "Smooth 2D EDT sticker outlines, drop shadows, and scene composer",
+          "Offline-first Progressive Web App (PWA)"
+        ]
+      }
+    </script>
+
     <link rel="icon" type="image/svg+xml" href="icon.svg" />
-    <title>Picturey</title>
   </head>
   <body class="bg-slate-950 text-slate-100 antialiased selection:bg-blue-500/30">
     <div id="root"></div>

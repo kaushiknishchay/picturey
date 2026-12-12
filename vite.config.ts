@@ -10,7 +10,7 @@ export default defineConfig({
     tailwindcss(),
     VitePWA({
       registerType: 'autoUpdate',
-      includeAssets: ['icon.svg'],
+      includeAssets: ['icon.svg', 'robots.txt', 'sitemap.xml'],
       manifest: {
         name: 'Picturey',
         short_name: 'Picturey',
