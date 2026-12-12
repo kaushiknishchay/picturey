@@ -574,6 +574,17 @@ export const useEditorStore = create<EditorState>((set, get) => {
         return;
       }
 
+      const prevState = get();
+      if (prevState.sourceBitmap) {
+        prevState.sourceBitmap.close();
+      }
+      if (
+        prevState.workBitmap &&
+        prevState.workBitmap !== prevState.sourceBitmap
+      ) {
+        prevState.workBitmap.close();
+      }
+
       const imageId = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
       const width = bitmap.width;
       const height = bitmap.height;
@@ -939,12 +950,29 @@ export const useEditorStore = create<EditorState>((set, get) => {
       })),
 
     updateBackground: (patch) =>
-      set((state) => ({
-        style: {
-          ...state.style,
-          background: { ...state.style.background, ...patch },
-        },
-      })),
+      set((state) => {
+        const prevBg = state.style.background;
+        if (
+          patch.customImageBitmap !== undefined &&
+          prevBg.customImageBitmap &&
+          prevBg.customImageBitmap !== patch.customImageBitmap
+        ) {
+          prevBg.customImageBitmap.close();
+        }
+        if (
+          patch.customImageUrl !== undefined &&
+          prevBg.customImageUrl &&
+          prevBg.customImageUrl !== patch.customImageUrl
+        ) {
+          URL.revokeObjectURL(prevBg.customImageUrl);
+        }
+        return {
+          style: {
+            ...state.style,
+            background: { ...prevBg, ...patch },
+          },
+        };
+      }),
 
     updateShadow: (patch) =>
       set((state) => ({
@@ -1180,10 +1208,16 @@ export const useEditorStore = create<EditorState>((set, get) => {
     },
 
     removeCutout: (id) =>
-      set((state) => ({
-        cutouts: state.cutouts.filter((c) => c.id !== id),
-        sceneLayers: state.sceneLayers.filter((l) => l.cutoutId !== id),
-      })),
+      set((state) => {
+        const target = state.cutouts.find((c) => c.id === id);
+        if (target) {
+          target.croppedBitmap.close();
+        }
+        return {
+          cutouts: state.cutouts.filter((c) => c.id !== id),
+          sceneLayers: state.sceneLayers.filter((l) => l.cutoutId !== id),
+        };
+      }),
 
     setSceneAspect: (sceneAspect) => set({ sceneAspect }),
 

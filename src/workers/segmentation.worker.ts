@@ -42,7 +42,25 @@ function postMsg(msg: WorkerOutboundMessage, transfer?: Transferable[]) {
   }
 }
 
+function disposeTensorRecord(record: Record<string, Tensor> | null) {
+  if (!record) return;
+  for (const key of Object.keys(record)) {
+    const t = record[key] as Tensor & { dispose?: () => void };
+    if (t && typeof t.dispose === 'function') {
+      try {
+        t.dispose();
+      } catch {
+        // ignore disposal errors
+      }
+    }
+  }
+}
+
 async function initModel(config: ModelConfig) {
+  disposeTensorRecord(currentEmbeddings);
+  currentEmbeddings = null;
+  currentImageId = null;
+
   // Dispose previous model if switching
   if (activeModel) {
     try {
@@ -53,8 +71,6 @@ async function initModel(config: ModelConfig) {
   }
   activeModel = null;
   activeProcessor = null;
-  currentEmbeddings = null;
-  currentImageId = null;
 
   let lastProgressEmit = 0;
   let lastProgressPct = -1;
@@ -205,9 +221,21 @@ async function encodeImage(bitmap: ImageBitmap, imageId: string) {
       reshapedHeight = Math.round(origHeight * scale);
     }
 
+    // Dispose previous image embeddings before computing new ones (frees WebGPU VRAM)
+    disposeTensorRecord(currentEmbeddings);
+    currentEmbeddings = null;
+
     currentEmbeddings = await activeModel.get_image_embeddings({
       pixel_values: pixelValues,
     });
+    const pvDispose = (pixelValues as Tensor & { dispose?: () => void }).dispose;
+    if (typeof pvDispose === 'function') {
+      try {
+        pvDispose.call(pixelValues);
+      } catch {
+        // ignore
+      }
+    }
     currentImageId = imageId;
 
     postMsg({
@@ -300,6 +328,18 @@ async function decodePrompt(
       iouData[1] ?? 0,
       iouData[2] ?? 0,
     ];
+
+    // Dispose temporary prompt & output tensors immediately
+    if (modelInputs.input_points) {
+      (modelInputs.input_points as Tensor & { dispose?: () => void }).dispose?.();
+    }
+    if (modelInputs.input_labels) {
+      (modelInputs.input_labels as Tensor & { dispose?: () => void }).dispose?.();
+    }
+    if (modelInputs.input_boxes) {
+      (modelInputs.input_boxes as Tensor & { dispose?: () => void }).dispose?.();
+    }
+    disposeTensorRecord(outputs as Record<string, Tensor>);
 
     postMsg(
       {

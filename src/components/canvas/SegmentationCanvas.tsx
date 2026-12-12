@@ -19,6 +19,7 @@ export const SegmentationCanvas: React.FC = () => {
   const displayCanvasRef = useRef<HTMLCanvasElement>(null);
   const styledCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const hoverOverlayCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const sampleCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const {
@@ -163,6 +164,23 @@ export const SegmentationCanvas: React.FC = () => {
     };
   }, []);
 
+  // Clear hover timer & release offscreen canvas GPU buffers on unmount
+  useEffect(() => {
+    return () => {
+      if (hoverTimerRef.current) window.clearTimeout(hoverTimerRef.current);
+      if (styledCanvasRef.current) {
+        styledCanvasRef.current.width = 0;
+        styledCanvasRef.current.height = 0;
+        styledCanvasRef.current = null;
+      }
+      if (hoverOverlayCanvasRef.current) {
+        hoverOverlayCanvasRef.current.width = 0;
+        hoverOverlayCanvasRef.current.height = 0;
+        hoverOverlayCanvasRef.current = null;
+      }
+    };
+  }, []);
+
   // Re-render styled cutout offscreen canvas when mask or style changes
   useEffect(() => {
     if (!workBitmap || !finalAlpha || workWidth === 0 || workHeight === 0) {
@@ -268,10 +286,12 @@ export const SegmentationCanvas: React.FC = () => {
     if (!workBitmap) return null;
     const x = Math.min(workWidth - 1, Math.max(0, Math.floor(ix)));
     const y = Math.min(workHeight - 1, Math.max(0, Math.floor(iy)));
-    const c = document.createElement('canvas');
-    c.width = 1;
-    c.height = 1;
-    const ctx = c.getContext('2d');
+    if (!sampleCanvasRef.current) {
+      sampleCanvasRef.current = document.createElement('canvas');
+      sampleCanvasRef.current.width = 1;
+      sampleCanvasRef.current.height = 1;
+    }
+    const ctx = sampleCanvasRef.current.getContext('2d');
     if (!ctx) return null;
     ctx.drawImage(workBitmap, x, y, 1, 1, 0, 0, 1, 1);
     const [r, g, b] = ctx.getImageData(0, 0, 1, 1).data;

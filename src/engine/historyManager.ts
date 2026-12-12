@@ -9,7 +9,7 @@ export interface HistorySnapshot {
   manualDelta: Int16Array | null;
 }
 
-const MAX_HISTORY = 30;
+const MAX_HISTORY = 15;
 
 export class HistoryManager {
   private undoStack: HistorySnapshot[] = [];
@@ -55,8 +55,9 @@ export class HistoryManager {
       promptPoints: s.promptPoints.map((p) => ({ ...p })),
       promptBox: s.promptBox ? { ...s.promptBox } : null,
       granularity: s.granularity,
+      // rawMasks and aiAlpha are never mutated in-place, so sharing references avoids multi-MB copies
       rawMasks: s.rawMasks,
-      aiAlpha: s.aiAlpha ? new Uint8ClampedArray(s.aiAlpha) : null,
+      aiAlpha: s.aiAlpha,
       manualDelta: s.manualDelta ? new Int16Array(s.manualDelta) : null,
     };
   }
