@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Eye, ImagePlus, ZoomIn, ZoomOut, Maximize2 } from 'lucide-react';
+import { Eye, ImagePlus, Layers, Maximize2, ZoomIn, ZoomOut } from 'lucide-react';
 import { renderStyledCutout } from '../../engine/compositor';
 import { paintBrushDab } from '../../engine/maskProcessor';
 import { useEditorStore } from '../../store/useEditorStore';
@@ -51,6 +51,7 @@ export const SegmentationCanvas: React.FC = () => {
   const [spacePressed, setSpacePressed] = useState(false);
   const [isDraggingFile, setIsDraggingFile] = useState(false);
   const [showOriginal, setShowOriginal] = useState(false);
+  const [viewMode, setViewMode] = useState<'overlay' | 'cutout'>('overlay');
   const [cursorPos, setCursorPos] = useState<{ x: number; y: number } | null>(
     null
   );
@@ -176,6 +177,13 @@ export const SegmentationCanvas: React.FC = () => {
     ctx.clearRect(0, 0, imageWidth, imageHeight);
 
     if (!showOriginal && styledCanvasRef.current) {
+      if (viewMode === 'overlay' && style.background.type === 'transparent') {
+        // Dimmed original photo behind full-brightness cutout so user can see unselected parts
+        ctx.save();
+        ctx.globalAlpha = 0.32;
+        ctx.drawImage(sourceBitmap, 0, 0);
+        ctx.restore();
+      }
       ctx.drawImage(styledCanvasRef.current, 0, 0);
     } else {
       ctx.drawImage(sourceBitmap, 0, 0);
@@ -188,6 +196,7 @@ export const SegmentationCanvas: React.FC = () => {
     imageWidth,
     imageHeight,
     showOriginal,
+    viewMode,
     finalAlpha,
     hoverAlpha,
     style,
@@ -665,9 +674,26 @@ export const SegmentationCanvas: React.FC = () => {
 
       {/* Floating Bottom-Right Viewport Controls */}
       {sourceBitmap && (
-        <div className="absolute bottom-3 right-3 flex items-center gap-1 bg-slate-900/90 border border-slate-700 rounded-lg px-2 py-1 text-xs text-slate-300 shadow-lg">
+        <div
+          onPointerDown={(e) => e.stopPropagation()}
+          className="absolute bottom-3 right-3 flex items-center gap-1 bg-slate-900/90 border border-slate-700 rounded-lg px-2 py-1 text-xs text-slate-300 shadow-lg"
+        >
           {finalAlpha && (
             <>
+              <button
+                onClick={() =>
+                  setViewMode((m) => (m === 'overlay' ? 'cutout' : 'overlay'))
+                }
+                className={`flex items-center gap-1 px-2 py-1 rounded cursor-pointer transition-colors ${
+                  viewMode === 'overlay'
+                    ? 'bg-blue-600/25 text-blue-300 border border-blue-500/40'
+                    : 'hover:bg-slate-800 text-slate-300'
+                }`}
+                title="Toggle Overlay (see unselected parts) vs Cutout-only view"
+              >
+                <Layers className="w-3.5 h-3.5" />
+                <span>{viewMode === 'overlay' ? 'Overlay' : 'Cutout'}</span>
+              </button>
               <button
                 onPointerDown={() => setShowOriginal(true)}
                 onPointerUp={() => setShowOriginal(false)}
@@ -676,7 +702,7 @@ export const SegmentationCanvas: React.FC = () => {
                 title="Hold to view original image"
               >
                 <Eye className="w-3.5 h-3.5" />
-                <span>Original</span>
+                <span className="hidden sm:inline">Original</span>
               </button>
               <div className="w-px h-4 bg-slate-700 mx-0.5" />
             </>

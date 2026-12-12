@@ -6,6 +6,7 @@ import { LeftToolRail } from './components/layout/LeftToolRail';
 import { RightInspector } from './components/layout/RightInspector';
 import { TopBar } from './components/layout/TopBar';
 import { ExportModal } from './components/modals/ExportModal';
+import { LoadingOverlay } from './components/modals/LoadingOverlay';
 import { useEditorStore } from './store/useEditorStore';
 
 export function App() {
@@ -52,6 +53,7 @@ export function App() {
 
       <BottomCutoutTray />
       <ExportModal />
+      <LoadingOverlay />
     </div>
   );
 }
