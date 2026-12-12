@@ -1,5 +1,13 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Eye, ImagePlus, Layers, Maximize2, ZoomIn, ZoomOut } from 'lucide-react';
+import {
+  Eye,
+  ImagePlus,
+  Layers,
+  Loader2,
+  Maximize2,
+  ZoomIn,
+  ZoomOut,
+} from 'lucide-react';
 import { renderStyledCutout } from '../../engine/compositor';
 import { paintBrushDab } from '../../engine/maskProcessor';
 import { useEditorStore } from '../../store/useEditorStore';
@@ -18,6 +26,7 @@ export const SegmentationCanvas: React.FC = () => {
     workWidth,
     workHeight,
     embeddingReady,
+    workerStatus,
     isDecodingFile,
     activeTool,
     pointLabelMode,
@@ -67,6 +76,9 @@ export const SegmentationCanvas: React.FC = () => {
   const panStartRef = useRef({ x: 0, y: 0, panX: 0, panY: 0 });
   const isDrawingBoxRef = useRef(false);
   const boxStartRef = useRef({ x: 0, y: 0 });
+  const isFreehandPolyRef = useRef(false);
+  const polyDragStartCountRef = useRef(0);
+  const polyLastPtRef = useRef<{ x: number; y: number } | null>(null);
   const isBrushingRef = useRef(false);
   const workingDeltaRef = useRef<Int16Array | null>(null);
   const lastBrushPtRef = useRef<{ x: number; y: number } | null>(null);
@@ -348,6 +360,7 @@ export const SegmentationCanvas: React.FC = () => {
     } else if (activeTool === 'polygon_select') {
       if (!embeddingReady) return;
       if (e.detail >= 2 && polyPoints.length >= 3) {
+        isFreehandPolyRef.current = false;
         setPromptPolygon(polyPoints);
         setPolyPoints([]);
         return;
@@ -356,11 +369,15 @@ export const SegmentationCanvas: React.FC = () => {
         const first = polyPoints[0];
         const distToFirst = Math.hypot(pt.x - first.x, pt.y - first.y);
         if (distToFirst <= 14 / zoom) {
+          isFreehandPolyRef.current = false;
           setPromptPolygon(polyPoints);
           setPolyPoints([]);
           return;
         }
       }
+      isFreehandPolyRef.current = true;
+      polyDragStartCountRef.current = polyPoints.length;
+      polyLastPtRef.current = pt;
       setPolyPoints((prev) => [...prev, { x: pt.x, y: pt.y }]);
     } else if (
       activeTool === 'brush_restore' ||
@@ -449,6 +466,18 @@ export const SegmentationCanvas: React.FC = () => {
       return;
     }
 
+    if (isFreehandPolyRef.current && polyLastPtRef.current) {
+      const dist = Math.hypot(
+        pt.x - polyLastPtRef.current.x,
+        pt.y - polyLastPtRef.current.y
+      );
+      if (dist >= 10 / zoom) {
+        polyLastPtRef.current = pt;
+        setPolyPoints((prev) => [...prev, { x: pt.x, y: pt.y }]);
+      }
+      return;
+    }
+
     if (isBrushingRef.current && workingDeltaRef.current) {
       const delta = workingDeltaRef.current;
       const prev = lastBrushPtRef.current ?? pt;
@@ -522,6 +551,15 @@ export const SegmentationCanvas: React.FC = () => {
         Math.abs(box.y2 - box.y1) > 4
       ) {
         setPromptBox(box);
+      }
+    }
+    if (isFreehandPolyRef.current) {
+      isFreehandPolyRef.current = false;
+      polyLastPtRef.current = null;
+      // If user dragged freehand from empty state and drew >= 6 points, auto-close & run
+      if (polyDragStartCountRef.current === 0 && polyPoints.length >= 6) {
+        setPromptPolygon(polyPoints);
+        setPolyPoints([]);
       }
     }
     if (isBrushingRef.current) {
@@ -834,6 +872,14 @@ export const SegmentationCanvas: React.FC = () => {
               ))}
             </div>
           )}
+        </div>
+      )}
+
+      {/* Decoding / Selecting Feedback Pill */}
+      {workerStatus === 'decoding' && (
+        <div className="absolute bottom-14 sm:bottom-3 left-3 z-20 flex items-center gap-2 bg-blue-600/95 text-white text-xs font-medium px-3 py-1.5 rounded-full shadow-lg pointer-events-none">
+          <Loader2 className="w-3.5 h-3.5 animate-spin will-change-transform" />
+          <span>Selecting object...</span>
         </div>
       )}
 

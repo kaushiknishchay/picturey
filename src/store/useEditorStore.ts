@@ -387,7 +387,15 @@ export const useEditorStore = create<EditorState>((set, get) => {
               state.workWidth,
               state.workHeight
             );
-            aiAlpha = applyPolygonConstraint(aiAlpha, polyMask);
+            const constrained = applyPolygonConstraint(aiAlpha, polyMask);
+            let nonZero = 0;
+            for (let i = 0; i < constrained.length; i++) {
+              if (constrained[i] > 20) {
+                nonZero++;
+                if (nonZero >= 16) break;
+              }
+            }
+            aiAlpha = nonZero >= 16 ? constrained : polyMask;
           }
           const finalAlpha = recomputeFinalAlpha({
             aiAlpha,
