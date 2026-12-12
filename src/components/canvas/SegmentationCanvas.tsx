@@ -48,6 +48,7 @@ export const SegmentationCanvas: React.FC = () => {
     eyedropperTarget,
     loadImageFile,
     setPointLabelMode,
+    setActiveTool,
     setGranularity,
     addPromptPoint,
     setPromptBox,
@@ -446,6 +447,8 @@ export const SegmentationCanvas: React.FC = () => {
       const delta = manualDelta
         ? new Int16Array(manualDelta)
         : new Int16Array(workWidth * workHeight);
+      const isExcludeBrush =
+        activeTool === 'brush_erase' || e.altKey || e.button === 2;
       paintBrushDab(
         delta,
         aiAlpha,
@@ -455,7 +458,7 @@ export const SegmentationCanvas: React.FC = () => {
         pt.y,
         brushSize,
         brushHardness,
-        activeTool === 'brush_restore' ? 'restore' : 'erase'
+        isExcludeBrush ? 'erase' : 'restore'
       );
       workingDeltaRef.current = delta;
       lastBrushPtRef.current = pt;
@@ -542,7 +545,10 @@ export const SegmentationCanvas: React.FC = () => {
       const dist = Math.hypot(pt.x - prev.x, pt.y - prev.y);
       const step = Math.max(1, brushSize * 0.2);
       const steps = Math.max(1, Math.ceil(dist / step));
-      const mode = activeTool === 'brush_restore' ? 'restore' : 'erase';
+      const mode =
+        activeTool === 'brush_erase' || e.altKey || e.buttons === 2
+          ? 'erase'
+          : 'restore';
 
       for (let i = 1; i <= steps; i++) {
         const t = i / steps;
@@ -841,6 +847,8 @@ export const SegmentationCanvas: React.FC = () => {
       {workBitmap &&
         !eyedropperTarget &&
         (activeTool === 'smart_click' ||
+          activeTool === 'brush_restore' ||
+          activeTool === 'brush_erase' ||
           polyPoints.length > 0 ||
           rawMasks) && (
         <div
@@ -872,12 +880,19 @@ export const SegmentationCanvas: React.FC = () => {
               </button>
             </div>
           )}
-          {activeTool === 'smart_click' && (
+          {(activeTool === 'smart_click' ||
+            activeTool === 'brush_restore' ||
+            activeTool === 'brush_erase') && (
             <div className="flex items-center">
               <button
-                onClick={() => setPointLabelMode(1)}
+                onClick={() =>
+                  activeTool === 'smart_click'
+                    ? setPointLabelMode(1)
+                    : setActiveTool('brush_restore')
+                }
                 className={`px-2.5 sm:px-3 py-1 rounded-full font-medium transition-colors cursor-pointer ${
-                  pointLabelMode === 1
+                  (activeTool === 'smart_click' && pointLabelMode === 1) ||
+                  activeTool === 'brush_restore'
                     ? 'bg-emerald-600 text-white'
                     : 'text-slate-300 hover:text-white'
                 }`}
@@ -885,9 +900,14 @@ export const SegmentationCanvas: React.FC = () => {
                 + Include
               </button>
               <button
-                onClick={() => setPointLabelMode(0)}
+                onClick={() =>
+                  activeTool === 'smart_click'
+                    ? setPointLabelMode(0)
+                    : setActiveTool('brush_erase')
+                }
                 className={`px-2.5 sm:px-3 py-1 rounded-full font-medium transition-colors cursor-pointer ${
-                  pointLabelMode === 0
+                  (activeTool === 'smart_click' && pointLabelMode === 0) ||
+                  activeTool === 'brush_erase'
                     ? 'bg-red-600 text-white'
                     : 'text-slate-300 hover:text-white'
                 }`}
@@ -897,9 +917,10 @@ export const SegmentationCanvas: React.FC = () => {
             </div>
           )}
 
-          {activeTool === 'smart_click' && rawMasks && (
-            <div className="w-px h-4 bg-slate-700 mx-0.5" />
-          )}
+          {(activeTool === 'smart_click' ||
+            activeTool === 'brush_restore' ||
+            activeTool === 'brush_erase') &&
+            rawMasks && <div className="w-px h-4 bg-slate-700 mx-0.5" />}
 
           {rawMasks && (
             <div className="flex items-center gap-0.5 pr-0.5">

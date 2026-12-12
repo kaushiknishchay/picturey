@@ -145,9 +145,29 @@ export const LeftToolRail: React.FC = () => {
       {isBrush && (
         <div className="fixed bottom-36 left-3 right-3 sm:right-auto sm:w-56 md:absolute md:left-15 md:top-28 md:bottom-auto md:w-52 bg-slate-900/95 backdrop-blur-sm border border-slate-700 rounded-xl shadow-xl p-3 space-y-3 z-30">
           <div className="flex items-center justify-between text-xs">
-            <span className="font-medium text-slate-200">
-              {activeTool === 'brush_restore' ? 'Restore Brush' : 'Erase Brush'}
-            </span>
+            <span className="font-medium text-slate-200">Brush Mode</span>
+          </div>
+          <div className="grid grid-cols-2 gap-1 bg-slate-950 p-1 rounded-lg border border-slate-800 text-[11px]">
+            <button
+              onClick={() => setActiveTool('brush_restore')}
+              className={`py-1 rounded font-medium cursor-pointer transition-colors ${
+                activeTool === 'brush_restore'
+                  ? 'bg-emerald-600 text-white'
+                  : 'text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              + Include
+            </button>
+            <button
+              onClick={() => setActiveTool('brush_erase')}
+              className={`py-1 rounded font-medium cursor-pointer transition-colors ${
+                activeTool === 'brush_erase'
+                  ? 'bg-red-600 text-white'
+                  : 'text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              − Exclude
+            </button>
           </div>
           <div className="space-y-1">
             <div className="flex justify-between text-[11px] text-slate-400">
