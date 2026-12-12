@@ -1,18 +1,64 @@
 import type { RawSamMasks } from '../types/editor';
 
 /**
+ * Reorders SAM's 3 candidate masks ascending by foreground area:
+ * index 0 = Part (smallest), index 1 = Object (medium), index 2 = Full (largest).
+ */
+export function sortMasksByArea(raw: RawSamMasks): RawSamMasks {
+  const { logits, maskWidth, maskHeight, iouScores } = raw;
+  const planeSize = maskWidth * maskHeight;
+  const areas: [number, number, number] = [0, 0, 0];
+
+  for (let m = 0; m < 3; m++) {
+    const offset = m * planeSize;
+    let count = 0;
+    for (let i = 0; i < planeSize; i++) {
+      if (logits[offset + i] > 0) count++;
+    }
+    areas[m] = count;
+  }
+
+  const order = [0, 1, 2].sort((a, b) => areas[a] - areas[b]) as [
+    0 | 1 | 2,
+    0 | 1 | 2,
+    0 | 1 | 2,
+  ];
+
+  // Already sorted
+  if (order[0] === 0 && order[1] === 1 && order[2] === 2) {
+    return raw;
+  }
+
+  const sortedLogits = new Float32Array(3 * planeSize);
+  for (let dst = 0; dst < 3; dst++) {
+    const src = order[dst];
+    sortedLogits.set(
+      logits.subarray(src * planeSize, (src + 1) * planeSize),
+      dst * planeSize
+    );
+  }
+
+  return {
+    ...raw,
+    logits: sortedLogits,
+    iouScores: [
+      iouScores[order[0]],
+      iouScores[order[1]],
+      iouScores[order[2]],
+    ],
+  };
+}
+
+/**
  * Selects the best whole-object mask index (0, 1, or 2) from SAM's 3 candidate masks.
- * SAM often scores a small uniform sub-part (e.g., a shirt) slightly higher in IoU
- * than the whole object (e.g., the entire person). Among masks with plausible IoU,
- * preferring the largest foreground area selects the complete object by default.
+ * Prefers the largest plausible mask (<= 85% of canvas) within 0.18 IoU of the max score,
+ * without any hardcoded IoU floor so models like SAM 2.1 on stylized images still work.
  */
 export function selectWholeObjectMaskIndex(raw: RawSamMasks): 0 | 1 | 2 {
   const { logits, maskWidth, maskHeight, iouScores } = raw;
   const planeSize = maskWidth * maskHeight;
   const maxIou = Math.max(...iouScores);
-  // Only consider masks nearly as confident as the top-scoring mask (within 0.08 IoU)
-  // so we prefer whole objects over tiny sub-parts without picking low-IoU bleeding masks.
-  const iouThreshold = Math.max(0.55, maxIou - 0.08);
+  const iouThreshold = maxIou - 0.18;
 
   let bestIdx: 0 | 1 | 2 = iouScores.indexOf(maxIou) as 0 | 1 | 2;
   let bestArea = -1;
@@ -24,6 +70,8 @@ export function selectWholeObjectMaskIndex(raw: RawSamMasks): 0 | 1 | 2 {
     for (let i = 0; i < planeSize; i++) {
       if (logits[offset + i] > 0) area++;
     }
+    const coverage = area / planeSize;
+    if (coverage > 0.85) continue;
     if (area > bestArea) {
       bestArea = area;
       bestIdx = m;

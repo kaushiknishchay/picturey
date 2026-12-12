@@ -3,6 +3,7 @@ import {
   composeFinalAlpha,
   computeMaskBoundingBox,
   selectWholeObjectMaskIndex,
+  sortMasksByArea,
   upsampleSamLogitsToNative,
 } from '../maskProcessor';
 import {
@@ -77,6 +78,33 @@ describe('maskProcessor', () => {
     };
 
     expect(selectWholeObjectMaskIndex(raw)).toBe(2);
+  });
+
+  test('sortMasksByArea orders masks ascending (Part, Object, Full) and selectWholeObjectMaskIndex works with low-IoU SAM2 scores', () => {
+    const maskW = 4;
+    const maskH = 4;
+    const plane = maskW * maskH;
+    const logits = new Float32Array(3 * plane).fill(-5);
+    // Mask 0: 8 pixels (largest, IoU 0.21 — like SAM2.1 whole person)
+    for (let i = 0; i < 8; i++) logits[i] = 5;
+    // Mask 1: 1 pixel (smallest, IoU 0.17)
+    logits[plane] = 5;
+    // Mask 2: 3 pixels (medium, IoU 0.35)
+    for (let i = 0; i < 3; i++) logits[2 * plane + i] = 5;
+
+    const raw: RawSamMasks = {
+      logits,
+      maskWidth: maskW,
+      maskHeight: maskH,
+      reshapedWidth: 1024,
+      reshapedHeight: 1024,
+      inputSize: 1024,
+      iouScores: [0.21, 0.17, 0.35],
+    };
+
+    const sorted = sortMasksByArea(raw);
+    expect(sorted.iouScores).toEqual([0.17, 0.35, 0.21]);
+    expect(selectWholeObjectMaskIndex(sorted)).toBe(2);
   });
 
   test('computeMaskBoundingBox returns tight bounds', () => {

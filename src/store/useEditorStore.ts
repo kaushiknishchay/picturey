@@ -3,6 +3,7 @@ import {
   composeFinalAlpha,
   computeMaskBoundingBox,
   selectWholeObjectMaskIndex,
+  sortMasksByArea,
   upscaleManualDelta,
   upsampleSamLogitsToNative,
 } from '../engine/maskProcessor';
@@ -341,7 +342,7 @@ export const useEditorStore = create<EditorState>((set, get) => {
       case 'MASK_RESULT': {
         if (msg.imageId !== state.imageId) return;
 
-        const raw: RawSamMasks = {
+        const raw: RawSamMasks = sortMasksByArea({
           logits: msg.logits,
           maskWidth: msg.maskWidth,
           maskHeight: msg.maskHeight,
@@ -349,7 +350,7 @@ export const useEditorStore = create<EditorState>((set, get) => {
           reshapedHeight: msg.reshapedHeight,
           inputSize: msg.inputSize,
           iouScores: msg.iouScores,
-        };
+        });
 
         if (msg.isHover) {
           if (msg.requestId < latestHoverRequestId) return;
